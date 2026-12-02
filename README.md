@@ -14,10 +14,10 @@ migration challenge.
 
 ## Original project
 
-- **Vaultwarden** — `dani-garcia/vaultwarden`, pinned commit
-  `2b31cea14776d398dffe37056c27d22393a31eb9` (2026-12-01, "Add the shared
-  folder routes of the cipher API (#8025)"), kept as the git submodule
-  `upstream/`. License: **AGPL-3.0-only** (`LICENSE`, copied from upstream).
+- **Vaultwarden** — `dani-garcia/vaultwarden`, pinned at release tag
+  `1.37.5` (commit `6ed6921cc2b0e03b4d74189574d2a5e71c512e97`,
+  "Escape request values in log messages (#7921)"), kept as the git
+  submodule `upstream/`. License: **AGPL-3.0-only** (`LICENSE`, copied from upstream).
 - **Web vault** — `dani-garcia/bw_web_builds` `v2026.11.0`
   (`bw_web_v2026.11.0.tar.gz`, SHA256 verified against the official
   `sha256sums.txt`), in `public/web-vault/`. The `.map` files were removed
@@ -59,20 +59,37 @@ are no remote services:
 
 ## Replacing the binary
 
-Build on a machine with enough memory (the boss's Windows machine, or any
-Linux x86_64 machine with several GB free). The small Linux VM used for
-preparation cannot do the full release build (~600 MB available; Rocket +
-Diesel need several GB).
+Main solution: reuse the official pre-built binary. The challenge guide
+allows programs to be packaged with the app ("编译或打包成程序随包，由一个
+很薄的 JS 后端拉起"), and acceptance is judged on the `main` branch
+contents — building from source is not required. Vaultwarden's GitHub
+releases ship no binary assets (Docker images only), so the binary comes
+from the official Alpine image:
+
+- **Image**: `vaultwarden/server:1.37.5-alpine` (Alpine-based, statically
+  linked binary — do NOT use the Debian-based `1.37.5`/`latest` image,
+  whose binary is dynamically linked)
+- **Image digest** (manifest list, Docker Hub 2026-12-02):
+  `sha256:bbe684a02d6b0db54256ff88eac9754f4519284a7b26314afc241fd7d0918191`
+  (amd64 manifest:
+  `sha256:bda2ee084beddcb179ca433a2c24a548205fef9d3807319e3d27aed02eeed3ce`)
+- **License**: AGPL-3.0-only, same as upstream (`LICENSE`)
+- **Source match**: the `upstream/` submodule is pinned at the `1.37.5`
+  release tag (commit `6ed6921`), the same version as the image, so the
+  packaged binary and the pinned source agree.
+
+Extraction (`.github/workflows/extract-vaultwarden-alpine.yml`, manual
+trigger; or by hand where Docker is available):
 
 ```sh
-# inside upstream/ (pinned at 2b31cea)
-rustup toolchain install 1.100.0   # matches rust-toolchain.toml
-cargo build --release --features sqlite,vendored_openssl
-# Target must be Linux x86_64. From Windows this needs a Linux cross
-# toolchain (x86_64-unknown-linux-musl target, or WSL2); from Linux the
-# host target already is x86_64-unknown-linux-gnu.
-cp target/release/vaultwarden ../public/bin/vaultwarden
-chmod +x ../public/bin/vaultwarden
+docker pull vaultwarden/server:1.37.5-alpine
+docker create --name vw vaultwarden/server:1.37.5-alpine
+docker cp vw:/vaultwarden ./vaultwarden-alpine
+docker rm vw
+file ./vaultwarden-alpine   # must be ELF 64-bit x86-64, statically linked
+./vaultwarden-alpine --version
+cp ./vaultwarden-alpine public/bin/vaultwarden
+chmod +x public/bin/vaultwarden
 ```
 
 Then commit `public/bin/vaultwarden` and push. The backend detects a real
@@ -80,12 +97,20 @@ binary by its ELF header; with it in place it spawns Vaultwarden and
 proxies it. No other file needs to change for the swap. (Detail:
 `public/bin/README.md`.)
 
-Why no prebuilt binary was used: Vaultwarden's GitHub releases
-(checked 2026-12-02, latest 1.37.5) ship no binary assets — the project
-distributes via Docker images only — and the Docker registry was
-unreachable from the preparation VM, so no binary could be fetched.
-A release binary would also be older than the pinned commit; building
-from `2b31cea` keeps the submission reproducible from the pinned source.
+Backup route: build from source. `.github/workflows/build-vaultwarden.yml`
+(manual trigger) builds the pinned submodule on a Linux runner
+(`cargo build --release --features sqlite,vendored_openssl`) and uploads
+it as `vaultwarden-linux-x86_64`; or build locally on a machine with
+enough memory (the small preparation VM cannot do a full release build —
+~600 MB available, Rocket + Diesel need several GB). Use the source-built
+binary only if the Alpine binary fails verification.
+
+Status (2026-12-02): the Alpine binary is not in the repo yet — the
+placeholder is still in place. Extraction from this VM stalled (Docker Hub
+registry manifest fetch timed out); it will be done via the GitHub Actions
+extraction workflow once pushed, or retried from the VM. The digest and
+`--version` output above will be completed with the extracted binary's
+verification record when it lands.
 
 ## Verification (core checklist)
 
