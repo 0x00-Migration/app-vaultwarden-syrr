@@ -1,0 +1,56 @@
+# Build Vaultwarden from source (upstream submodule, pinned to the
+# 1.37.5 release tag). BACKUP solution for the app's bundled binary;
+# the Alpine-extracted binary is the main one.
+#
+# Triggered manually only. Produces artifact
+# `vaultwarden-linux-x86_64-source` containing the binary.
+name: Build Vaultwarden from source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust 1.100.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: upstream
+
+      - name: Build release binary
+        working-directory: upstream
+        run: cargo build --release --features sqlite,vendored_openssl
+
+      - name: Verify the binary
+        working-directory: upstream
+        run: |
+          file target/release/vaultwarden
+          echo "--- version ---"
+          set +e
+          out=$(timeout 15 ./target/release/vaultwarden --version 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit code: $code"
+          echo "$out" | grep -i "1.37.5"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vaultwarden-linux-x86_64-source
+          path: upstream/target/release/vaultwarden
+          retention-days: 30
