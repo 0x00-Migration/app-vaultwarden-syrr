@@ -26,7 +26,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install acdev
         run: |
-          curl -fsSL https://pkgs.dopame.ai/acdev/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
+          # Pinned installer (scripts/acdev-install-0.1.3.sh): the live
+          # installer now expects the runtime binary named `acde`, but the
+          # pinned 0.1.3 runtime tarball still ships `acdev`, so the live
+          # installer fails every run. See the note at the top of that file.
+          sh scripts/acdev-install-0.1.3.sh --version "$ACDEV_VERSION" --no-modify-path
           echo "$HOME/.acdev/bin" >> "$GITHUB_PATH"
       - run: acdev --version
       - run: bun install --frozen-lockfile
