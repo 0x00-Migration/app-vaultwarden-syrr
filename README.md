@@ -4,12 +4,11 @@ Bitwarden-compatible password manager (Vaultwarden server + web vault)
 packaged as a Dopame OS app for the 0x00 Community **Star Hunter**
 migration challenge.
 
-> **Skeleton build (2026-12-02).** This commit is the lifeline skeleton:
-> it wires up the whole app shape and passes `acdev check` / `acdev build`,
-> but `public/bin/vaultwarden` is still a placeholder text file, so the app
-> runs in skeleton mode (status page instead of the vault) until a real
-> binary is dropped in. See [Replacing the binary](#replacing-the-binary).
-> The crypto.subtle shim is also still a placeholder
+> **Real binary landed (2026-12-03).** `public/bin/vaultwarden` is now the
+> real Linux x86_64 binary, extracted from the official
+> `vaultwarden/server:1.37.5-alpine` image (statically linked, verified
+> `Vaultwarden 1.37.5`). The backend spawns it instead of the skeleton
+> status page. The crypto.subtle shim is still a placeholder
 > (`src/crypto-shim.js`).
 
 ## Original project
@@ -105,12 +104,14 @@ enough memory (the small preparation VM cannot do a full release build —
 ~600 MB available, Rocket + Diesel need several GB). Use the source-built
 binary only if the Alpine binary fails verification.
 
-Status (2026-12-02): the Alpine binary is not in the repo yet — the
-placeholder is still in place. Extraction from this VM stalled (Docker Hub
-registry manifest fetch timed out); it will be done via the GitHub Actions
-extraction workflow once pushed, or retried from the VM. The digest and
-`--version` output above will be completed with the extracted binary's
-verification record when it lands.
+Status (2026-12-03): the Alpine binary has landed in
+`public/bin/vaultwarden` (51,852,024 bytes). Verification, GitHub Actions
+run 46988834094 (`Extract Vaultwarden Alpine binary`, ~10 s) and re-checked
+locally after download:
+`ELF 64-bit LSB pie executable, x86-64, static-pie linked, not stripped`;
+`ldd` reports statically linked; `./vaultwarden --version` prints
+`Vaultwarden 1.37.5` (exit 0). Image digest
+`sha256:bbe684a02d6b0db54256ff88eac9754f4519284a7b26314afc241fd7d0918191`.
 
 ## Verification (core checklist)
 
@@ -136,8 +137,9 @@ and the shim land.
 ## AI tools used
 
 - Muse (Meta) — migration scaffolding, backend proxy, documentation.
-- Rust toolchain / Cargo — building Vaultwarden from the pinned source
-  (next step, on the Windows machine).
+- Rust toolchain / Cargo — source-build backup of Vaultwarden from the
+  pinned 1.37.5 tag, run in GitHub Actions
+  (`.github/workflows/build-vaultwarden.yml`).
 
 ## Layout
 

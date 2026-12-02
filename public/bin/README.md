@@ -35,11 +35,16 @@ binary by its ELF header; with the binary in place it spawns Vaultwarden
 on 127.0.0.1 with an ephemeral port and reverse-proxies it. No other file
 needs to change for the swap.
 
-Status (2026-12-02): extraction is pending — from this VM the Docker Hub
-registry manifest fetch timed out, so the binary will be extracted via the
-GitHub Actions workflow once pushed, or retried from the VM. The
-`--version` output of the extracted binary will be recorded here when it
-lands.
+Status (2026-12-03): the real binary has landed in this directory
+(`vaultwarden`, 51,852,024 bytes). Extracted by GitHub Actions run
+46988834094 (`Extract Vaultwarden Alpine binary`, ~10 s) from
+`vaultwarden/server:1.37.5-alpine`, digest
+`sha256:bbe684a02d6b0db54256ff88eac9754f4519284a7b26314afc241fd7d0918191`,
+and re-verified locally after download: `ELF 64-bit LSB pie executable,
+x86-64, static-pie linked, not stripped`; `ldd` reports statically
+linked; `./vaultwarden --version` prints `Vaultwarden 1.37.5` (exit 0;
+the "Web-Vault Version file missing" line is expected — the web vault is
+served separately from `public/web-vault/`).
 
 ## Backup: build from source
 
