@@ -33,6 +33,11 @@ jobs:
 
       - name: Build release binary
         working-directory: upstream
+        env:
+          # build.rs reads the version from git tags first; the CI checkout
+          # is shallow and has no tags, so it would print
+          # "Version info from Git not present". Pin it explicitly instead.
+          VW_VERSION: 1.37.5
         run: cargo build --release --features sqlite,vendored_openssl
 
       - name: Verify the binary
