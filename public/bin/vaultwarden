@@ -1,0 +1,11 @@
+This is a PLACEHOLDER, not a Vaultwarden binary.
+
+The skeleton build ships without a compiled Vaultwarden binary because the
+full release build cannot run on the small Linux VM used for preparation
+(~600 MB available memory; a Rocket + Diesel release build needs several GB).
+
+To finish the app, replace this file with a real Linux x86_64 Vaultwarden
+binary built from the pinned upstream commit (see README.md "Replacing the
+binary" and public/bin/README.md), make it executable (chmod +x), and commit
+it. Until then the backend runs in skeleton mode: it serves a status page
+instead of the vault, and /api/health reports "skeleton".

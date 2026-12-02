@@ -1,0 +1,285 @@
+// Thin JS backend for the Vaultwarden app on Dopame OS.
+//
+// The web vault and the Vaultwarden server are served by the Vaultwarden
+// binary itself (a Rust program). This backend only:
+//   1. starts the bundled `vaultwarden` binary on 127.0.0.1 with a free
+//      port (Vaultwarden's Rocket server has no unix-socket option, so a
+//      loopback TCP port plus this proxy is the way to reach it), and
+//   2. listens on the port Dopame gives it (acdev's preload turns the
+//      listen() into an AF_UNIX socket) and reverse-proxies every request
+//      to Vaultwarden, injecting the crypto.subtle shim into HTML pages.
+//
+// Environment given to the backend by the runtime: ACDE_APP_ID,
+// ACDE_APP_DATA (also the working directory), ACDE_APP_SOCKETS, PORT.
+// The backend's working directory is the app's data directory, so the
+// SQLite database lives there (DATA_FOLDER).
+//
+// Skeleton mode: if public/bin/vaultwarden is still the placeholder text
+// file (no ELF header), no Vaultwarden process is started. The backend
+// still answers: "/" serves a status page, /api/health reports
+// {status:"skeleton"}, and /__crypto-shim.js serves the (placeholder) shim.
+
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer as createNetServer } from 'node:net'
+import { openSync, readSync, closeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
+import { CRYPTO_SHIM_SOURCE } from './crypto-shim.js'
+
+// --- package layout -------------------------------------------------------
+// The built package has backend/server.js next to web/ (web holds the files
+// copied from public/: bin/vaultwarden and web-vault/).
+const BACKEND_DIR = dirname(fileURLToPath(new URL(import.meta.url)))
+const PACKAGE_WEB_DIR = join(BACKEND_DIR, '..', 'web')
+const BINARY_PATH = join(PACKAGE_WEB_DIR, 'bin', 'vaultwarden')
+const WEB_VAULT_DIR = join(PACKAGE_WEB_DIR, 'web-vault')
+
+const PORT = Number(process.env.PORT || 3000)
+
+let vaultPort: number | null = null
+let vaultReady = false
+let vaultChild: ChildProcess | null = null
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function isRealBinary(path: string): boolean {
+  let fd = -1
+  try {
+    fd = openSync(path, 'r')
+    const head = Buffer.alloc(4)
+    if (readSync(fd, head, 0, 4, 0) !== 4) return false
+    return head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46 // \x7fELF
+  } catch {
+    return false
+  } finally {
+    if (fd >= 0) closeSync(fd)
+  }
+}
+
+function pickFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createNetServer()
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', () => {
+      const port = (probe.address() as { port: number }).port
+      probe.close(() => resolve(port))
+    })
+  })
+}
+
+async function waitForVaultwarden(port: number, timeoutMs = 20000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      // Any HTTP answer (even 4xx) means Rocket is up.
+      const res = await fetch(`http://127.0.0.1:${port}/`)
+      if (res.status > 0) return true
+    } catch {
+      // Not up yet.
+    }
+    await sleep(250)
+  }
+  return false
+}
+
+async function startVaultwarden(): Promise<void> {
+  if (!isRealBinary(BINARY_PATH)) {
+    console.log(`[vaultwarden] no real binary at ${BINARY_PATH} (skeleton mode)`)
+    return
+  }
+  const port = await pickFreePort()
+  const dataDir = process.env.ACDE_APP_DATA || process.cwd()
+  const env = {
+    ...process.env,
+    DATA_FOLDER: dataDir,
+    ROCKET_ADDRESS: '127.0.0.1',
+    ROCKET_PORT: String(port),
+    DOMAIN: 'http://acde.local',
+    WEB_VAULT_FOLDER: WEB_VAULT_DIR,
+    SIGNUPS_ALLOWED: 'true',
+    SIGNUPS_VERIFY: 'false',
+    ENABLE_WEBSOCKET: 'false',
+  }
+  console.log(`[vaultwarden] starting ${BINARY_PATH} on 127.0.0.1:${port}, data in ${dataDir}`)
+  vaultChild = spawn(BINARY_PATH, [], { env, cwd: dataDir, stdio: ['ignore', 'pipe', 'pipe'] })
+  vaultChild.stdout?.on('data', (d: Buffer) => process.stdout.write(`[vaultwarden] ${d}`))
+  vaultChild.stderr?.on('data', (d: Buffer) => process.stderr.write(`[vaultwarden] ${d}`))
+  vaultChild.on('error', (err) => {
+    console.error(`[vaultwarden] failed to start: ${err.message}`)
+    vaultReady = false
+    vaultPort = null
+  })
+  vaultChild.on('exit', (code, signal) => {
+    console.log(`[vaultwarden] exited (code=${code}, signal=${signal})`)
+    vaultReady = false
+    vaultPort = null
+  })
+  if (await waitForVaultwarden(port)) {
+    vaultPort = port
+    vaultReady = true
+    console.log(`[vaultwarden] up on 127.0.0.1:${port}`)
+  } else {
+    console.log('[vaultwarden] did not become ready within 20s')
+  }
+}
+
+// --- HTTP plumbing ---------------------------------------------------------
+
+const HOP_BY_HOP = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+])
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+function injectShim(html: string): string {
+  const tag = '<script src="/__crypto-shim.js"></script>'
+  if (html.includes('__crypto-shim.js')) return html
+  const match = html.match(/<\/head\s*>/i)
+  if (match?.index !== undefined) return html.slice(0, match.index) + tag + html.slice(match.index)
+  return tag + html
+}
+
+function skeletonPage(): string {
+  return `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Vaultwarden (skeleton)</title></head>
+  <body style="font: 15px/1.5 system-ui, sans-serif; margin: 32px">
+    <h1>Vaultwarden &mdash; skeleton build</h1>
+    <p>The Vaultwarden binary has not been installed yet, so the vault is not
+    running. This is the lifeline skeleton pushed to keep the claimed project
+    alive.</p>
+    <p>To finish the app: build Vaultwarden from the pinned upstream commit
+    (see README.md &ldquo;Replacing the binary&rdquo;), copy the Linux x86_64
+    binary to <code>public/bin/vaultwarden</code>, make it executable, and
+    push. No other file needs to change.</p>
+    <p>Status: <a href="/api/health">/api/health</a></p>
+  </body>
+</html>`
+}
+
+async function proxyToVaultwarden(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!vaultReady || vaultPort === null) {
+    res.writeHead(503, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: 'vaultwarden binary not installed yet (skeleton build)', status: 'skeleton' }))
+    return
+  }
+  const target = `http://127.0.0.1:${vaultPort}${req.url || '/'}`
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined || HOP_BY_HOP.has(name.toLowerCase())) continue
+    headers[name] = Array.isArray(value) ? value.join(', ') : value
+  }
+  let body: Buffer | undefined
+  if (req.method !== 'GET' && req.method !== 'HEAD') body = await readBody(req)
+  let upstream: Response
+  try {
+    upstream = await fetch(target, {
+      method: req.method,
+      headers,
+      body,
+      redirect: 'manual',
+      ...(body ? { duplex: 'half' } as Record<string, unknown> : {}),
+    })
+  } catch (err) {
+    console.error(`[vaultwarden] proxy to ${target} failed: ${(err as Error).message}`)
+    if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: 'vaultwarden unreachable', status: 'bad-gateway' }))
+    return
+  }
+  const outHeaders: Record<string, string> = {}
+  upstream.headers.forEach((value, name) => {
+    if (!HOP_BY_HOP.has(name.toLowerCase())) outHeaders[name] = value
+  })
+  const contentType = upstream.headers.get('content-type') || ''
+  if (contentType.includes('text/html')) {
+    // Buffer HTML so the crypto shim can be injected before </head>.
+    const html = injectShim(await upstream.text())
+    delete outHeaders['content-length']
+    res.writeHead(upstream.status, outHeaders)
+    res.end(html)
+    return
+  }
+  res.writeHead(upstream.status, outHeaders)
+  if (upstream.body) {
+    Readable.fromWeb(upstream.body as never).pipe(res)
+  } else {
+    res.end()
+  }
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url || '/', 'http://localhost')
+  if (url.pathname === '/__crypto-shim.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(CRYPTO_SHIM_SOURCE)
+    return
+  }
+  if (url.pathname === '/api/health') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        status: vaultReady ? 'ok' : 'skeleton',
+        app: 'vaultwarden',
+        vaultwarden: vaultReady ? 'up' : 'binary-missing',
+      }),
+    )
+    return
+  }
+  if (url.pathname === '/' && !vaultReady) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(skeletonPage())
+    return
+  }
+  await proxyToVaultwarden(req, res)
+}
+
+const server = createServer((req, res) => {
+  handle(req, res).catch((err) => {
+    console.error(`[vaultwarden] backend error: ${(err as Error).message}`)
+    if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: 'backend error' }))
+  })
+})
+
+// listen() is turned into an AF_UNIX socket by acdev's preload.
+server.listen(PORT, () => console.log(`[vaultwarden] backend listening on ${PORT}`))
+
+startVaultwarden().catch((err) => console.error(`[vaultwarden] startup error: ${(err as Error).message}`))
+
+function shutdown(): void {
+  try {
+    server.close()
+  } catch {
+    // Already closed.
+  }
+  if (vaultChild && !vaultChild.killed) {
+    vaultChild.kill('SIGTERM')
+    setTimeout(() => {
+      try {
+        vaultChild?.kill('SIGKILL')
+      } catch {
+        // Already gone.
+      }
+    }, 2000)
+  }
+  setTimeout(() => process.exit(0), 2500).unref()
+}
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)

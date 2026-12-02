@@ -1,5 +1,5 @@
 {
-  "name": "my-app",
+  "name": "vaultwarden",
   "private": true,
   "type": "module",
   "scripts": {
