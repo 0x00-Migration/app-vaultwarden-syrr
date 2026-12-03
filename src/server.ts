@@ -25,7 +25,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createSocket } from 'node:dgram'
-import { openSync, readSync, closeSync, readFileSync } from 'node:fs'
+import { openSync, readSync, closeSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
@@ -38,6 +38,34 @@ const BACKEND_DIR = dirname(fileURLToPath(new URL(import.meta.url)))
 const PACKAGE_WEB_DIR = join(BACKEND_DIR, '..', 'web')
 const BINARY_PATH = join(PACKAGE_WEB_DIR, 'bin', 'vaultwarden')
 const WEB_VAULT_DIR = join(PACKAGE_WEB_DIR, 'web-vault')
+
+// --- chunk 368 preload workaround ----------------------------------------
+// The web vault loads chunk 368 (the Bitwarden WASM SDK, 368.<hash>.js)
+// with a webpack dynamic import at startup. In the Dopame webview that
+// dynamic script load times out (webpack's 120 s default) and the app never
+// leaves the Loading spinner ("IpcService not initialized"), even though
+// the file is in the package and loads in ~13 ms when fetched manually.
+// Preloading the chunk in <head> lets webpack's import hit the browser
+// cache instead of issuing a fresh dynamic script load at startup. The
+// filename carries a content hash, so it is discovered at runtime from the
+// web-vault directory (not hardcoded); if discovery fails the app simply
+// runs without the workaround, exactly as before.
+function discoverChunk368(dir: string): string | null {
+  let files: string[] = []
+  try {
+    files = readdirSync(dir).filter((f) => /^368\..*\.js$/.test(f))
+  } catch (err) {
+    console.error(`[vaultwarden] chunk-368 discovery failed: ${(err as Error).message}`)
+    return null
+  }
+  if (files.length !== 1) {
+    console.error(`[vaultwarden] chunk-368 preload disabled: expected exactly one 368.*.js in ${dir}, found ${files.length}`)
+    return null
+  }
+  console.log(`[vaultwarden] preloading web-vault chunk 368: ${files[0]}`)
+  return files[0]
+}
+const CHUNK_368_FILE = discoverChunk368(WEB_VAULT_DIR)
 
 // The crypto shim served at /__crypto-shim.js (noble + forge + shim.js from
 // public/vendor/, concatenated at startup; UA-only fallback if incomplete).
@@ -200,14 +228,21 @@ function injectPageScripts(html: string): string {
   // The crypto shim first (the vault needs it before its own scripts run),
   // then the Vault Tools entry point (floating button) and the Butler
   // action bridge. All three are same-origin scripts served by this
-  // backend; none of them touches the vault's data.
+  // backend; none of them touches the vault's data. The chunk-368 preload
+  // (when discovered) goes first so the file is already in the browser
+  // cache before the vault's deferred main bundle runs; it is only added
+  // to the web-vault page itself (identified by <app-root), not to other
+  // HTML the backend may proxy.
   const tags = '<script src="/__crypto-shim.js"></script>'
     + '<script src="/__vault-tools.js"></script>'
     + '<script src="/__bridge.js"></script>'
+  const preload = CHUNK_368_FILE && html.includes('<app-root')
+    ? `<link rel="preload" as="script" href="/${CHUNK_368_FILE}">`
+    : ''
   if (html.includes('__crypto-shim.js')) return html
   const match = html.match(/<\/head\s*>/i)
-  if (match?.index !== undefined) return html.slice(0, match.index) + tags + html.slice(match.index)
-  return tags + html
+  if (match?.index !== undefined) return html.slice(0, match.index) + preload + tags + html.slice(match.index)
+  return preload + tags + html
 }
 
 function skeletonPage(): string {
