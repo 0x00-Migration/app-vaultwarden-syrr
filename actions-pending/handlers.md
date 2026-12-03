@@ -27,14 +27,23 @@ The loader snippet (as injected by `src/server.ts`):
 })();
 ```
 
-What the handlers do: each one drives the web vault's own UI (routes +
-buttons + forms) through the same flows a user clicks through, because
-the vault's encryption keys only exist in the unlocked page — a handler
-cannot build ciphers through the raw API. Every step waits for its
-element with a timeout and returns a structured error naming the failed
-step (`{ ok: false, error: { code, message } }`); a successful call
-returns `{ ok: true, output: {...} }`. Argument validation
-(`validateArgs`) runs first, both in the handlers and in the Node test
+What the handlers do: each one drives the web vault's own UI (real
+navigation links + buttons + menu items + forms) through the same flows
+a user clicks through, because the vault's encryption keys only exist in
+the unlocked page — a handler cannot build ciphers through the raw API.
+Navigation never sets location.hash directly (the Dopame webview does
+not route on a programmatic hash change); it clicks a real link (a
+routerLink anchor) or the UI control that triggers the route. Menu items
+(the Add menu's types, the account menu's Lock) are [role="menuitem"],
+not <button>s. The Add dialogs' confirm button is "Save" (the
+create-organization form uses "Submit"); sharing is Edit -> Owner (the
+view dialog has no Share button); register unchecks "Check known data
+breaches" before submitting (its external check fails in the sandbox and
+blocks registration). Every step waits for its element with a timeout
+and returns a structured error naming the failed step
+(`{ ok: false, error: { code, message } }`); a successful call returns
+`{ ok: true, output: {...} }`. Argument validation (`validateArgs`) runs
+first, both in the handlers and in the Node test
 (`node scripts/test-vault-tools.mjs`).
 
 Fallback if a future `acdev check` ever rejects the `actions` field in

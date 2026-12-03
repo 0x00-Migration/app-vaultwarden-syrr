@@ -11,10 +11,15 @@
 //
 // How the handlers work: the web vault's own encryption keys live only in
 // the unlocked page, so a handler cannot build ciphers through the raw
-// API. Instead each handler drives the web vault's own UI (routes +
-// buttons + forms) — the same flows a user clicks through. Every step
-// waits for its element with a timeout and returns a structured error naming
-// the failed step, so a Butler call never hangs and a failure is diagnosable.
+// API. Instead each handler drives the web vault's own UI — real
+// navigation links, buttons, menu items and forms — the same flows a user
+// clicks through. Navigation never sets location.hash directly: the
+// Dopame webview does not route on a programmatic hash change, so every
+// navigation clicks a real link (a routerLink anchor) or the UI control
+// that triggers the route. Menu items (the Add menu's types, the account
+// menu's Lock) are [role="menuitem"], not <button>s. Every step waits for
+// its element with a timeout and returns a structured error naming the
+// failed step, so a Butler call never hangs and a failure is diagnosable.
 //
 // The file is also require()-able in Node (UMD): the Node test exercises
 // validateArgs() without a DOM; init() and the handlers are browser-only.
@@ -113,6 +118,33 @@
     return null;
   }
 
+  // First visible menu item whose text contains `text`
+  // (case-insensitive). Menu items are [role="menuitem"] (Bitwarden
+  // bit-menu); falls back to buttons/links inside a menu container.
+  // The Add menu's item types (Login, Secure note) and the account
+  // menu's Lock are menuitems, not <button>s, so findButton misses them.
+  function findMenuItem(text) {
+    var needle = text.toLowerCase();
+    var items = document.querySelectorAll('[role="menuitem"]');
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      if (!isVisible(el)) continue;
+      var t = (el.textContent || '').trim().toLowerCase();
+      if (t.indexOf(needle) !== -1) return el;
+    }
+    var menus = document.querySelectorAll('[role="menu"], bit-menu');
+    for (var j = 0; j < menus.length; j++) {
+      var cands = menus[j].querySelectorAll('button, a');
+      for (var k = 0; k < cands.length; k++) {
+        var c = cands[k];
+        if (!isVisible(c)) continue;
+        var ct = (c.textContent || '').trim().toLowerCase();
+        if (ct.indexOf(needle) !== -1) return c;
+      }
+    }
+    return null;
+  }
+
   // Input/textarea for a form label: match a <label> by text, then its
   // `for` target, an input inside the same field container, or fall back
   // to placeholder / aria-label / name.
@@ -151,9 +183,43 @@
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function go(route) {
-    // The web vault uses hash routing: #/vault, #/register, #/lock, ...
-    if (window.location.hash !== '#/' + route) window.location.hash = '#/' + route;
+  // First visible <a> whose href is the route (a routerLink anchor).
+  // Clicking a real link goes through Angular's router; setting
+  // location.hash does not route in the Dopame webview. Returns true
+  // if a link was found and clicked.
+  function clickNavLink(route) {
+    var href = '#/' + route;
+    var links = document.querySelectorAll('a[href="' + href + '"]');
+    for (var i = 0; i < links.length; i++) {
+      if (isVisible(links[i])) { links[i].click(); return true; }
+    }
+    return false;
+  }
+
+  // Navigate to a route by clicking a real link (never by setting the
+  // hash). If already there, returns immediately. If no link is found
+  // and a fallback label is given, clicks the menuitem/button with that
+  // label (e.g. the sidebar "New organization" add option). Throws if
+  // neither works.
+  async function navigate(route, fallbackLabel, timeoutMs) {
+    if (window.location.hash === '#/' + route) return;
+    if (clickNavLink(route)) {
+      await waitFor(function () {
+        return window.location.hash === '#/' + route ? true : null;
+      }, timeoutMs || 15000, 'navigation to #/' + route);
+      return;
+    }
+    if (fallbackLabel) {
+      var item = findMenuItem(fallbackLabel) || findButton(fallbackLabel);
+      if (item) {
+        item.click();
+        await waitFor(function () {
+          return window.location.hash === '#/' + route ? true : null;
+        }, timeoutMs || 15000, 'navigation to #/' + route);
+        return;
+      }
+    }
+    throw new Error('no navigation link to #/' + route);
   }
 
   async function clickButton(text, timeoutMs) {
@@ -168,13 +234,139 @@
     return input;
   }
 
+  // Find a checkbox by its <label> text.
+  function findCheckboxByLabel(label) {
+    var needle = label.toLowerCase();
+    var labels = document.querySelectorAll('label');
+    for (var i = 0; i < labels.length; i++) {
+      var lab = labels[i];
+      var t = (lab.textContent || '').trim().toLowerCase();
+      if (t.indexOf(needle) === -1) continue;
+      if (lab.htmlFor) {
+        var byId = document.getElementById(lab.htmlFor);
+        if (byId && byId.type === 'checkbox') return byId;
+      }
+      var inner = lab.querySelector('input[type="checkbox"]');
+      if (inner) return inner;
+      var container = lab.parentElement;
+      if (container) {
+        var cb = container.querySelector('input[type="checkbox"]');
+        if (cb) return cb;
+      }
+    }
+    return null;
+  }
+
+  // Set a checkbox the way Angular notices it (native setter + change).
+  function setCheckbox(el, checked) {
+    if (el.checked === checked) return;
+    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked').set;
+    setter.call(el, checked);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // Uncheck a checkbox by label; throws if the checkbox cannot be found
+  // or cannot be unchecked.
+  async function uncheckByLabel(label, timeoutMs) {
+    var cb = await waitFor(function () { return findCheckboxByLabel(label); }, timeoutMs || 15000, 'checkbox "' + label + '"');
+    setCheckbox(cb, false);
+    if (cb.checked) {
+      // The native setter did not take; click the label instead.
+      var needle = label.toLowerCase();
+      var labels = document.querySelectorAll('label');
+      for (var i = 0; i < labels.length; i++) {
+        var lab = labels[i];
+        var t = (lab.textContent || '').trim().toLowerCase();
+        if (t.indexOf(needle) !== -1) { lab.click(); break; }
+      }
+    }
+    if (cb.checked) throw new Error('could not uncheck "' + label + '"');
+  }
+
+  // Find the control (select / input / textarea / button) for a form label.
+  function findFieldByLabel(label) {
+    var needle = label.toLowerCase();
+    var labels = document.querySelectorAll('label');
+    for (var i = 0; i < labels.length; i++) {
+      var lab = labels[i];
+      var t = (lab.textContent || '').trim().toLowerCase();
+      if (t.indexOf(needle) === -1) continue;
+      if (lab.htmlFor) {
+        var byId = document.getElementById(lab.htmlFor);
+        if (byId) return byId;
+      }
+      var container = lab.parentElement;
+      if (container) {
+        var ctrl = container.querySelector('select, input, textarea, button');
+        if (ctrl) return ctrl;
+      }
+    }
+    return null;
+  }
+
+  // Select an option in a field (a <select>, or a custom dropdown button
+  // that opens a menu). Picks the option whose text contains optionText.
+  async function selectFieldOption(fieldLabel, optionText, timeoutMs) {
+    var field = await waitFor(function () { return findFieldByLabel(fieldLabel); }, timeoutMs || 15000, 'field "' + fieldLabel + '"');
+    if (field.tagName === 'SELECT') {
+      var opts = field.options;
+      for (var i = 0; i < opts.length; i++) {
+        if ((opts[i].textContent || '').toLowerCase().indexOf(optionText.toLowerCase()) !== -1) {
+          field.value = opts[i].value;
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+      }
+      throw new Error('option "' + optionText + '" not found in "' + fieldLabel + '"');
+    }
+    // Custom dropdown: click the trigger, then the menu item.
+    field.click();
+    var item = await waitFor(function () { return findMenuItem(optionText) || findButton(optionText); }, timeoutMs || 15000, 'option "' + optionText + '" for "' + fieldLabel + '"');
+    item.click();
+  }
+
+  // Select the first available option in a field (for Collection: the
+  // organization's first collection).
+  async function selectFirstFieldOption(fieldLabel, timeoutMs) {
+    var field = await waitFor(function () { return findFieldByLabel(fieldLabel); }, timeoutMs || 15000, 'field "' + fieldLabel + '"');
+    if (field.tagName === 'SELECT') {
+      for (var i = 0; i < field.options.length; i++) {
+        if (field.options[i].value) {
+          field.value = field.options[i].value;
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+      }
+      throw new Error('no options in "' + fieldLabel + '"');
+    }
+    field.click();
+    var item = await waitFor(function () {
+      var items = document.querySelectorAll('[role="menuitem"]');
+      for (var i = 0; i < items.length; i++) {
+        if (isVisible(items[i])) return items[i];
+      }
+      return null;
+    }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
+    item.click();
+  }
+
   // --- handlers -----------------------------------------------------------
 
   async function registerAccount(args) {
     var v = validateArgs('register_account', args);
     if (!v.ok) return v;
     try {
-      go('register');
+      // The register page lives at #/signup; the login page links to it
+      // (data-testid="login-create-account-link"). Click the real link —
+      // setting location.hash does not route in the Dopame webview.
+      var link = await waitFor(function () {
+        return document.querySelector('a[data-testid="login-create-account-link"]')
+          || document.querySelector('a[href="#/signup"]');
+      }, 15000, 'create-account link on the login page');
+      link.click();
       await fillField('Email', args.email);
       await fillField('Master password', args.masterPassword);
       var confirm = findInputByLabel('Confirm master password');
@@ -183,6 +375,10 @@
         var nameField = findInputByLabel('Name');
         if (nameField) setInputValue(nameField, args.name);
       }
+      // The "Check known data breaches" check calls an external service
+      // that fails in the Dopame sandbox and blocks registration, so it
+      // must be off before submitting.
+      await uncheckByLabel('Check known data breaches');
       await clickButton('Create account');
       await waitFor(function () {
         return window.location.hash.indexOf('#/vault') === 0 || window.location.hash.indexOf('#/login') === 0
@@ -195,13 +391,11 @@
   }
 
   async function openAddItemDialog(typeLabel) {
-    go('vault');
+    await navigate('vault');
     await clickButton('Add');
-    await waitFor(function () {
-      return document.querySelector('vault-add-item-dialog') || findButton(typeLabel);
-    }, 15000, 'add-item dialog');
-    var typeBtn = findButton(typeLabel);
-    if (typeBtn) typeBtn.click();
+    // The Add menu lists item types as menuitems, not buttons.
+    var typeItem = await waitFor(function () { return findMenuItem(typeLabel); }, 15000, 'add-menu item "' + typeLabel + '"');
+    typeItem.click();
     // The cipher form is open once the Name field exists.
     await waitFor(function () { return findInputByLabel('Name'); }, 15000, 'cipher form');
   }
@@ -218,7 +412,8 @@
         var uri = findInputByLabel('URI');
         if (uri) setInputValue(uri, args.uri);
       }
-      await clickButton('Submit');
+      // The Add dialog's confirm button is "Save", not "Submit".
+      await clickButton('Save');
       await waitFor(function () {
         return !document.querySelector('vault-add-item-dialog') ? true : null;
       }, 15000, 'add-item dialog to close');
@@ -237,7 +432,8 @@
       var notes = findInputByLabel('Notes');
       if (!notes) throw new Error('notes field not found');
       setInputValue(notes, args.text);
-      await clickButton('Submit');
+      // The Add dialog's confirm button is "Save", not "Submit".
+      await clickButton('Save');
       await waitFor(function () {
         return !document.querySelector('vault-add-item-dialog') ? true : null;
       }, 15000, 'add-item dialog to close');
@@ -252,19 +448,29 @@
     if (!v.ok) return v;
     try {
       if (args.action === 'lock') {
-        go('lock');
-        try {
-          await waitFor(function () { return findInputByLabel('Master password'); }, 5000, 'lock page password field');
-        } catch (e) {
-          // Visiting #/lock while unlocked redirects away; use the Lock button.
-          await clickButton('Lock');
-          await waitFor(function () { return findInputByLabel('Master password'); }, 15000, 'lock page password field');
+        // Already on the lock page: already locked.
+        if (window.location.hash.indexOf('#/lock') === 0) {
+          return okOut({ action: 'lock', locked: true });
         }
+        // Lock lives in the account menu (side nav): click its "Lock"
+        // menuitem. There is no direct link to #/lock, and setting the
+        // hash does not route.
+        await navigate('vault');
+        var lockItem = await waitFor(function () {
+          return findMenuItem('Lock') || findButton('Lock');
+        }, 15000, 'Lock menu item');
+        lockItem.click();
+        await waitFor(function () { return findInputByLabel('Master password'); }, 15000, 'lock page password field');
         return okOut({ action: 'lock', locked: true });
       }
       // unlock
       if (!args.masterPassword) return err('bad_args', 'masterPassword is required for unlock');
-      go('lock');
+      // Already on the vault page: already unlocked.
+      if (window.location.hash.indexOf('#/vault') === 0) {
+        return okOut({ action: 'unlock', locked: false });
+      }
+      // The vault is locked, so the lock page (with the Master password
+      // field) is already showing; no navigation is needed.
       await fillField('Master password', args.masterPassword);
       await clickButton('Log in');
       await waitFor(function () {
@@ -280,7 +486,10 @@
     var v = validateArgs('create_organization', args);
     if (!v.ok) return v;
     try {
-      go('create-organization');
+      // The sidebar Organizations section has a "New organization" add
+      // option that routes to #/create-organization. Click the real
+      // link (or the add option); setting the hash does not route.
+      await navigate('create-organization', 'New organization');
       await fillField('Organization name', args.name);
       if (args.billingEmail) {
         var billing = findInputByLabel('Billing email');
@@ -302,7 +511,7 @@
     var v = validateArgs('share_item', args);
     if (!v.ok) return v;
     try {
-      go('vault');
+      await navigate('vault');
       await waitFor(function () { return findButton('Add'); }, 15000, 'vault list');
       // Find the item row by name and open it.
       var rows = document.querySelectorAll('a, button, [role="row"], tr');
@@ -313,13 +522,12 @@
       }
       if (!target) throw new Error('item not found in vault list: ' + args.itemName);
       target.click();
-      await clickButton('Share');
-      await waitFor(function () { return findInputByLabel('Organization') || findButton(args.organizationName); }, 15000, 'share dialog');
-      var orgBtn = findButton(args.organizationName);
-      if (orgBtn) orgBtn.click();
-      var save = findButton('Submit') || findButton('Share');
-      if (!save) throw new Error('share confirm button not found');
-      save.click();
+      // The view dialog has no Share button; sharing is Edit -> Owner.
+      await clickButton('Edit');
+      // Change Owner to the organization, then pick one of its collections.
+      await selectFieldOption('Owner', args.organizationName);
+      await selectFirstFieldOption('Collection');
+      await clickButton('Save');
       await sleep(1500);
       return okOut({ itemName: args.itemName, organizationName: args.organizationName, shared: true });
     } catch (e) {
