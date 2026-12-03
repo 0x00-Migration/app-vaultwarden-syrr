@@ -28,17 +28,28 @@
 // inside the panel appended to <body>, not menuitems or <button>s, so
 // option lookup is scoped to the panel — and the panel only opens on
 // mousedown, not on a plain click, so the dropdown is opened by
-// dispatching mousedown (+ mouseup/click) on the ng-select container.
+// dispatching mousedown (+ mouseup/click) on the INNER
+// .ng-select-container (the handler lives there, not on the outer
+// .ng-select wrapper), and an option is likewise selected with
+// mousedown (+ mouseup/click), not a plain click.
 // Registration is two-step and lands on #/setup-extension, which the
 // handler dismisses ("Add it later" -> "Skip to web app"); the first
 // vault visit shows a "You're in! Welcome to Bitwarden" tour, which the
 // handler skips — register only returns once #/vault is showing.
 // Locking triggers a backend restart and a full page reload to #/login
-// (not #/lock), so unlock re-logs in from the login page (email, usually
-// pre-filled, + master password) when that is where the page lands; it
-// still proves the locked items are still there. Every step waits for
-// its element with a timeout and returns a structured error naming the
-// failed step, so a Butler call never hangs and a failure is diagnosable.
+// (not #/lock), so unlock re-logs in from the login page when that is
+// where the page lands; the login page itself is two-step (email ->
+// "Continue" -> master password), so unlock clicks "Continue" first
+// and waits for the password field to become visible. Re-logging in
+// still proves the locked items are still there. The add-item dialog is
+// a CDK dialog (cdk-dialog-container / bit-dialog), and a create call
+// only reports success once the dialog has closed AND the new item
+// appears in the vault list — trusting the dialog alone reported
+// success with nothing created; a dialog left open by a failed call is
+// closed (best-effort) so the next call does not stack on a stale one.
+// Every step waits for its element with a timeout and returns a
+// structured error naming the failed step, so a Butler call never hangs
+// and a failure is diagnosable.
 //
 // The file is also require()-able in Node (UMD): the Node test exercises
 // validateArgs() without a DOM; init() and the handlers are browser-only.
@@ -394,13 +405,30 @@
   // fires `click`, but ng-select opens on mousedown — clicking the
   // combobox input leaves the panel closed (round-3 re-test: focus() +
   // click() left the panel closed). Dispatch mousedown (+ mouseup/click)
-  // on the ng-select container so the panel opens.
+  // on the ng-select container so the panel opens. The mousedown
+  // handler lives on the INNER `.ng-select-container`, not on the outer
+  // `.ng-select` wrapper: dispatching on the outer element bubbles up
+  // and never reaches the inner handler, so the panel stays closed
+  // (round-4 re-test: outer -> "no panel", inner -> panel opens).
   function openDropdown(field) {
-    var container = field.closest ? field.closest('.ng-select') : null;
-    var target = container || field;
+    var target = null;
+    if (field.closest) {
+      target = field.closest('.ng-select-container') || field.closest('.ng-select');
+    }
+    target = target || field;
     dispatchMouse(target, 'mousedown');
     dispatchMouse(target, 'mouseup');
     dispatchMouse(target, 'click');
+  }
+
+  // Click a dropdown option the way ng-select expects it: the option
+  // only registers the selection on mousedown, so a plain .click() on
+  // it does not select it (round-4 re-test: clicking "Default
+  // collection" did not select it; mousedown+mouseup+click did).
+  function clickDropdownOption(el) {
+    dispatchMouse(el, 'mousedown');
+    dispatchMouse(el, 'mouseup');
+    dispatchMouse(el, 'click');
   }
 
   // Select an option in a field (a <select>, or a custom dropdown button
@@ -427,7 +455,7 @@
     // the lookup is scoped to the panel.
     openDropdown(field);
     var item = await waitFor(function () { return findDropdownOption(optionText); }, timeoutMs || 15000, 'option "' + optionText + '" for "' + fieldLabel + '"');
-    item.click();
+    clickDropdownOption(item);
   }
 
   // Select the first available option in a field (for Collection: the
@@ -451,7 +479,7 @@
     // are [role="option"], not menuitems).
     openDropdown(field);
     var item = await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
-    item.click();
+    clickDropdownOption(item);
   }
 
   // Dismiss the first-visit "You're in! Welcome to Bitwarden" tour if
@@ -472,6 +500,65 @@
       }
       await sleep(250);
     }
+  }
+
+  // The add-item dialog is a CDK dialog: a <cdk-dialog-container>
+  // holding a <bit-dialog> with the cipher form. (The old success check
+  // waited for a <vault-add-item-dialog> element, which does not exist
+  // in this web vault at runtime — the wait passed immediately and
+  // reported success even when nothing was created, round-4 re-test.)
+  // Return the visible dialog container holding the cipher form, or null.
+  function findAddItemDialog() {
+    var containers = document.querySelectorAll('cdk-dialog-container');
+    for (var i = 0; i < containers.length; i++) {
+      var c = containers[i];
+      if (!isVisible(c)) continue;
+      if (c.querySelector('bit-dialog')) return c;
+      // Fallback: a container holding the cipher form's Name field.
+      var labels = c.querySelectorAll('label');
+      for (var j = 0; j < labels.length; j++) {
+        if ((labels[j].textContent || '').trim().toLowerCase() === 'name') return c;
+      }
+    }
+    return null;
+  }
+
+  // Close any add-item dialog left open by a failed call, so a fresh
+  // call does not stack a second dialog on top of a stale one (stale
+  // dialogs pile up and field lookups hit the wrong one — round-4
+  // re-test found 3 stacked dialogs). Best-effort: if it cannot be
+  // closed, the caller proceeds anyway.
+  async function closeAddItemDialogIfOpen() {
+    try {
+      var dlg = findAddItemDialog();
+      if (!dlg) return;
+      var cancel = null;
+      var buttons = dlg.querySelectorAll('button');
+      for (var i = 0; i < buttons.length; i++) {
+        if ((buttons[i].textContent || '').trim().toLowerCase() === 'cancel') { cancel = buttons[i]; break; }
+      }
+      if (cancel && isVisible(cancel)) {
+        cancel.click();
+      } else {
+        // Escape also closes CDK dialogs.
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      }
+      await waitFor(function () { return !findAddItemDialog() ? true : null; }, 5000, 'stale add-item dialog to close');
+    } catch (e) {
+      // Best-effort only; the caller proceeds and may still succeed.
+    }
+  }
+
+  // Wait for the add-item dialog to actually close, then verify the
+  // item really exists in the vault list. Dialog closing alone is not
+  // proof — the old check waited for a non-existent element and passed
+  // immediately, reporting success with zero POST /api/ciphers
+  // (round-4 re-test). The cipher must appear in the vault list.
+  async function waitForAddItemCreated(name) {
+    await waitFor(function () {
+      return !findAddItemDialog() ? true : null;
+    }, 15000, 'add-item dialog to close');
+    await waitFor(function () { return findVaultItemRow(name); }, 15000, 'created item "' + name + '" in the vault list');
   }
 
   // --- handlers -----------------------------------------------------------
@@ -551,6 +638,11 @@
 
   async function openAddItemDialog(typeLabel) {
     await navigate('vault');
+    // Close any add-item dialog left open by a failed call, so a fresh
+    // call does not stack a second dialog on top of a stale one (stale
+    // dialogs pile up and field lookups hit the wrong one — round-4
+    // re-test found 3 stacked dialogs).
+    await closeAddItemDialogIfOpen();
     await clickButton('Add');
     // The Add menu lists item types as menuitems, not buttons.
     var typeItem = await waitFor(function () { return findMenuItem(typeLabel); }, 15000, 'add-menu item "' + typeLabel + '"');
@@ -573,11 +665,13 @@
       }
       // The Add dialog's confirm button is "Save", not "Submit".
       await clickButton('Save');
-      await waitFor(function () {
-        return !document.querySelector('vault-add-item-dialog') ? true : null;
-      }, 15000, 'add-item dialog to close');
+      await waitForAddItemCreated(args.name);
       return okOut({ name: args.name, created: true });
     } catch (e) {
+      // Do not leave a stale dialog behind for the next call: it would
+      // stack on top of a fresh one and field lookups would hit the
+      // wrong one (round-4 re-test).
+      await closeAddItemDialogIfOpen();
       return err('ui_failed', 'create_login_item: ' + e.message);
     }
   }
@@ -596,11 +690,11 @@
       setInputValue(notes, args.text);
       // The Add dialog's confirm button is "Save", not "Submit".
       await clickButton('Save');
-      await waitFor(function () {
-        return !document.querySelector('vault-add-item-dialog') ? true : null;
-      }, 15000, 'add-item dialog to close');
+      await waitForAddItemCreated(args.name);
       return okOut({ name: args.name, created: true });
     } catch (e) {
+      // Do not leave a stale dialog behind for the next call.
+      await closeAddItemDialogIfOpen();
       return err('ui_failed', 'create_secure_note: ' + e.message);
     }
   }
@@ -699,6 +793,20 @@
             }
             if (emailField && !emailField.value) {
               throw new Error('email required to log in after restart (email field empty and no email arg)');
+            }
+            // The login page is TWO-STEP: email first, then
+            // "Continue" reveals the master password field. In the
+            // email step the master password input and "Log in"
+            // button are in the DOM but invisible (0x0), so filling
+            // / clicking them is a no-op (round-4 re-test looped the
+            // full 90s). Click "Continue" first (unless the password
+            // field is already visible) and wait for it to appear.
+            var pwField = findInputByLabel('Master password');
+            if (!isVisible(pwField)) {
+              await clickButton('Continue');
+              await waitFor(function () {
+                return isVisible(findInputByLabel('Master password')) ? true : null;
+              }, 15000, 'master password field visible after Continue');
             }
             await fillField('Master password', args.masterPassword);
             await clickButton('Log in');

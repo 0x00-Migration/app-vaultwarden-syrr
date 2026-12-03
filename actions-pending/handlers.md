@@ -39,7 +39,14 @@ not <button>s. Some controls are <a> links, not buttons — the
 setup-extension dialog's "Skip to web app" is one — so links are clicked
 with clickLink, not clickButton. The Add dialogs' confirm button is
 "Save" (the create-organization form uses "Submit"); the Add menu's
-secure-note item is called "Note", not "Secure note". Sharing is Edit ->
+secure-note item is called "Note", not "Secure note". A create call
+only reports success once the add-item dialog (a CDK dialog:
+cdk-dialog-container / bit-dialog) has closed AND the new item appears
+in the vault list — trusting the dialog closing alone reported success
+with nothing created (the old check waited for a
+`vault-add-item-dialog` element that does not exist in this web vault);
+a dialog left open by a failed call is closed (best-effort, Cancel or
+Escape) so the next call does not stack on a stale one. Sharing is Edit ->
 Owner (the view dialog has no Share button): the handler waits for the
 cipher list to load before looking for the item, clicks the item-name
 button inside the row (the <tr> itself is not clickable — clicking it
@@ -48,16 +55,25 @@ dropdowns whose options are [role="option"] inside the panel appended
 to <body> — the lookup is scoped to the panel, never a page-wide
 button/menuitem search (which would match e.g. the sidebar vault
 filter) — and the panel only opens on mousedown, so the dropdown is
-opened by dispatching mousedown (+ mouseup/click) on the ng-select
-container, not by a plain click. Lock opens the account menu first (the
+opened by dispatching mousedown (+ mouseup/click) on the INNER
+.ng-select-container (the handler lives there, not on the outer
+.ng-select wrapper), and an option is likewise selected with mousedown,
+not a plain click. Lock opens the account menu first (the
 top-nav avatar button), then clicks its "Lock now" menuitem; locking
 triggers a backend restart and a full page reload to #/login (not
 #/lock), so unlock re-logs in from the login page (email — usually
 pre-filled by the web vault, or the optional `email` arg — + master
 password) when that is where the page lands, and also handles the #/lock
-page directly; unlock reports `alreadyUnlocked: true` when the vault was
+page directly; the login page itself is two-step (email -> "Continue"
+-> master password), so unlock clicks "Continue" first and waits for
+the password field to become visible (in the email step the password
+field and "Log in" button are in the DOM but invisible, so
+filling/clicking them is a no-op). Unlock reports `alreadyUnlocked: true` when the vault was
 already unlocked (so a caller can tell no lock->unlock round trip
-happened). Register is a two-step flow — step 1 (#/signup) takes Email +
+happened). Note: calling unlock immediately after lock can be cut off
+by the backend restart itself (the handler's page is destroyed
+mid-call) — the caller must wait for the restart to settle before
+invoking unlock; no handler code can survive that. Register is a two-step flow — step 1 (#/signup) takes Email +
 Name + "Continue", step 2 (#/finish-signup) takes the master password +
 confirmation, and register unchecks "Check known data breaches" before
 submitting (its external check fails in the sandbox and blocks
