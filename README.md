@@ -237,29 +237,69 @@ locally after download:
 ## Verification (core checklist)
 
 The challenge's core checklist (all four must pass in a clean environment).
-Status: **shim validated in Node, end-to-end in `acdev dev` pending** —
-the crypto shim cross-checks 16/16 against Node's WebCrypto
-(`node scripts/test-shim-node.mjs`), and registration was already walked
-through end to end in a desktop browser against the real backend
-(2026-12-03, on the test box). What is still unproven is the same flow
-inside the Dopame `acdev dev` window, where two open questions remain
-(see Known issues).
+Status: **4/4 PASS in the Dopame webview** — verified 2026-12-03 on the
+Simular box, in the installed app (`acdev install`, acdev 0.1.3, main
+`9748e51`), driven through `acdev mcp` (the runtime's own driver path;
+plain synthetic input from the box's automation tools does not reach
+the runtime window, so `act` clicks and `input` mouse events were
+replaced by `eval`'d `JS .click()` calls — see Known issues). The crypto
+shim also cross-checks 16/16 against Node's WebCrypto
+(`node scripts/test-shim-node.mjs`), and the same four items were
+already walked through end to end in a desktop browser against the real
+backend (2026-12-03, on the test box).
 
-1. **Register an account and set a master password** — open the app,
-   create an account on the register page. No e-mail step (sign-up
+1. **Register an account and set a master password** — PASS. Account
+   `test4@acde.local` registered from the "Create account" page; the
+   onboarding flow appeared, `POST /identity/connect/token` 200,
+   `GET /api/sync` 200, console "User crypto initialized successfully",
+   master-key derivation took 1978 ms. No e-mail step (sign-up
    verification is off).
-2. **Create a login item and a secure note** — in the vault, add one of
-   each; both must appear in the item list.
-3. **Lock, then unlock, items still there** — lock the vault, unlock with
-   the master password, the items from (2) must still be listed.
-4. **Create an organization and share an item** — register a second
-   account first, then from the first account create an organization and
-   invite the second (already registered) user; with no SMTP configured
-   Vaultwarden accepts the invitation directly. Share one item into the
-   organization and check it shows up for the organization.
+2. **Create a login item and a secure note** — PASS. Login item
+   "Test Login" (username `testuser`, password `TestPass123!`, URI
+   `https://example.com`) and secure note "Test Note" (content
+   `hello vault`), two `POST /api/ciphers` 200, both listed in the vault.
+3. **Lock, then unlock, items still there** — PASS. "Lock now" returned
+   to the login page; logging back in with the master password showed
+   both items from (2) still listed.
+4. **Create an organization and share an item** — PASS. Organization
+   "Test Org" created (id `668e3aa2-9556-46e9-b549-b03568749825`); a
+   second account `test5@acde.local` was registered and invited
+   (`POST /api/organizations/{id}/users/invite` 200, toast "Success —
+   User(s) invited"); with no SMTP configured the invitation is
+   auto-accepted but still needs the owner to confirm — confirmed via
+   the member row's Confirm dialog (fingerprint phrase shown,
+   `POST /users/{id}/confirm` 200). "Test Login" was then shared into
+   the organization (owner dropdown → Test Org, Default collection,
+   `PUT /api/ciphers/{id}/share` 200; the vault list shows the item's
+   owner as Test Org). Logged in as test5, the vault lists
+   `Test Login | testuser | Test Org`. One test-harness pitfall, not an
+   app bug: giving the Default collection View permission to test5
+   first appeared to succeed (Save returned 200 twice) while the API
+   still showed only the owner in the collection — the multi-select
+   dropdown had never been closed, so the selection was never committed
+   to the permission table. Closing the dropdown (a `pointerdown` /
+   `mousedown` on it) and saving again stored the permission
+   (collection users: test5 `readOnly=true`, test4 `manage=true`). A
+   human clicking with a mouse closes the dropdown normally and will not
+   hit this.
 
-Each item will be re-checked in `acdev dev` on the test box once this
-round's changes land there.
+**Lazy-loaded routes and Vault Tools** — also verified in the same
+webview session (2026-12-03). Admin Console lazy chunks load:
+collections chunk 890 `GET` 200 (572 KB, 17 ms), members chunk 885
+`GET` 200 (80 KB). Settings (`#/settings/account`), Tools
+(`#/tools/generator`), Reports (`#/reports`) and Send (`#/sends`) all
+opened normally, no chunk requests, no errors. The "Vault tools"
+floating button opens its menu; `/vault-stats` (`GET` 200, 5754 B) and
+`/vault-check` (`GET` 200, 5777 B) both render with their headings and
+drop zone / description. A scan of the last 100 console lines showed
+**zero `ChunkLoadError`** — the chunk 368 problem appears to affect only
+the first dynamic load at startup. The only errors seen were the known
+SignalR WebSocket failure (`ws://acde.local/notifications/hub` 404;
+WebSocket is off by default) and a harmless `/icons/change-password-uri`
+404. Still untested: the remaining lazy chunks (832/677/665/981/868/
+825/782/561/405/362, e.g. Import/Export and Emergency access
+sub-routes) — they use the same dynamic import, so they stay a residual
+risk until clicked through or accepted.
 
 ## Known issues and limitations
 
@@ -277,14 +317,35 @@ round's changes land there.
   2026-12-03). Two residuals: (1) other lazy route chunks use the same
   dynamic import, so if the runtime breaks dynamic loads in general
   (not just the first one at boot), navigating to a lazy route could hit
-  the same timeout — only a real click-through in the webview (or
-  acceptance) can confirm; (2) a real registration in the webview has
-  not been driven yet, because the runtime window does not accept
-  synthetic input from the box's automation tools (clicks/keys land
-  nowhere even with the window focused) — it needs a human. Also on
-  every load the acdev runtime itself logs `TypeError: top.observe is
-  not a function` (`acde-runtime:/page.js`, `Frame.followScheme` at
-  boot), which may be related. The runtime issues still need reporting
+  the same timeout — the Admin Console chunks (890, 885) and the
+  Settings / Tools / Reports / Send routes were verified in the webview
+  on 2026-12-03 (see Verification), the remaining lazy chunks
+  (832/677/665/981/868/825/782/561/405/362) are still untested; (2) the
+  runtime issues still need reporting to the organizers. Also on every
+  load the acdev runtime itself logs `TypeError: top.observe is not a
+  function` (`acde-runtime:/page.js`, `Frame.followScheme` at boot),
+  which may be related.
+- **"Back to vault" from a Vault Tools page logs you out (found
+  2026-12-03).** The Vault Tools pages (`/vault-stats`, `/vault-check`)
+  are standalone documents, not SPA routes, so clicking "Back to vault"
+  is a full-page navigation — and any navigation SIGTERMs the backend
+  (see next bullet), which reloads the app to `#/login` and clears the
+  access token held in `sessionStorage`. You have to log in again. It
+  is the first user-visible cost of the backend-restart-on-navigation
+  behavior; the vault data itself is untouched (shared data directory).
+  Workaround for the user: open Vault Tools in a way that does not
+  navigate away from the vault, or simply log back in afterwards. Not
+  fixable from the repo side without turning the tools pages into SPA
+  routes.
+- **Synthetic mouse input does not reach the runtime window (confirmed
+  2026-12-03).** The runtime window accepts no simulated mouse input:
+  `acdev mcp`'s `act` click and `input` mouse events are reported as
+  successful by the runtime but the page receives zero events, and
+  xdotool / XTEST clicks fail the same way (hover works). Keyboard text
+  into an already-focused input is reliable, and driving the page
+  through `eval`'d JavaScript (e.g. `.click()`) works — that is how the
+  core checklist was walked through in the webview. A human with a real
+  mouse and keyboard is unaffected. Needs reporting to the organizers. The runtime issues still need reporting
   to the organizers.
 - **Backend restarts on page navigation (confirmed 2026-12-03, acdev
   behavior).** Refreshing or navigating the page stops the backend
