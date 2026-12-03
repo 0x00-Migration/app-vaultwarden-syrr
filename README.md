@@ -60,6 +60,23 @@ migration challenge.
   so without the patch registration fails at the first step (`Insecure
   URL not allowed`). The script replaces only the four HTTPS-guard
   conditions in the bundled `main.*.js`, leaving `isDev()` itself alone.
+- **Chunk 368 inlined (`src/server.ts`, `loadChunk368`)**: the web vault
+  loads chunk 368 (the Bitwarden WASM SDK) with a webpack dynamic import
+  at startup, and in the Dopame webview that dynamic script load times
+  out (webpack's 120 s default) — the app never leaves the Loading
+  spinner. A `<link rel="preload">` did not help (same timeout), so the
+  backend now inlines the chunk's source into the web-vault page before
+  the main bundle runs. The chunk is a plain webpack JSONP push and the
+  main bundle's runtime processes pre-queued pushes at init, so the
+  import resolves immediately with no script tag inserted. The filename
+  carries a content hash, so it is discovered at runtime from the
+  web-vault directory (exactly one `368.*.js` expected, otherwise the
+  workaround disables itself with a log line). Vaultwarden's CSP is
+  `script-src 'self'` with no `'unsafe-inline'`, so the proxy adds
+  `'unsafe-inline'` to `script-src` for the web-vault page it injects
+  into (other directives untouched). Verified 2026-12-03 on the Simular
+  box: the installed app reaches the login page, the SDK initializes
+  (`GET /api/config` 200), no `ChunkLoadError` after 120 s+.
 - **Backend readiness wait (`src/server.ts`)**: Vaultwarden needs ~1.5 s
   to start, while the page reloads ~70 ms after the backend starts, so
   the first paint used to be the skeleton page. The backend now waits
@@ -246,23 +263,29 @@ round's changes land there.
 
 ## Known issues and limitations
 
-- **Loading spinner in `acdev dev` (unresolved, 2026-12-03; root cause
-  located).** In the Dopame dev window the vault mounts but stays on the
-  "Loading" spinner: `<app-root>` is present, the router is alive, but
-  `<router-outlet>` never appears and the app makes no `/api/*` request.
-  The console shows the cause: `ChunkLoadError: Loading chunk 368
-  failed. (timeout: http://acde.local/368.dd90ada963c9a7174786.js)` →
-  `IpcService not initialized. Call init() first.` Chunk 368 is the
-  Bitwarden WASM SDK. The file exists in the package (24,360 bytes) and
-  loads fine when fetched or injected manually from the same page (13
-  ms), so the failure is specific to the runtime's handling of the first
-  dynamically inserted script at boot — not our code, and not fixable
-  from the repo side. It is the current blocker: until it is fixed (or a
-  workaround exists) the dev window never reaches the login page. Also
-  on every load the acdev runtime itself logs
-  `TypeError: top.observe is not a function` (`acde-runtime:/page.js`,
-  `Frame.followScheme` at boot), which may be related. Both need
-  reporting to the organizers.
+- **Loading spinner in `acdev dev` (worked around 2026-12-03, see
+  "Chunk 368 inlined" above).** In the Dopame dev window the vault used
+  to mount but stay on the "Loading" spinner: `ChunkLoadError: Loading
+  chunk 368 failed. (timeout:
+  http://acde.local/368.dd90ada963c9a7174786.js)` → `IpcService not
+  initialized. Call init() first.` The file exists in the package
+  (24,360 bytes) and loads fine when fetched or injected manually from
+  the same page (13 ms), so the failure is specific to the runtime's
+  handling of the first dynamically inserted script at boot — not our
+  code. The backend now inlines chunk 368 into the page, and the
+  installed app reaches the login page (verified on the Simular box,
+  2026-12-03). Two residuals: (1) other lazy route chunks use the same
+  dynamic import, so if the runtime breaks dynamic loads in general
+  (not just the first one at boot), navigating to a lazy route could hit
+  the same timeout — only a real click-through in the webview (or
+  acceptance) can confirm; (2) a real registration in the webview has
+  not been driven yet, because the runtime window does not accept
+  synthetic input from the box's automation tools (clicks/keys land
+  nowhere even with the window focused) — it needs a human. Also on
+  every load the acdev runtime itself logs `TypeError: top.observe is
+  not a function` (`acde-runtime:/page.js`, `Frame.followScheme` at
+  boot), which may be related. The runtime issues still need reporting
+  to the organizers.
 - **Backend restarts on page navigation (confirmed 2026-12-03, acdev
   behavior).** Refreshing or navigating the page stops the backend
   (SIGTERM, then SIGKILL after 2 s) and starts a new one, even with no
