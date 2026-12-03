@@ -17,9 +17,18 @@
 // Dopame webview does not route on a programmatic hash change, so every
 // navigation clicks a real link (a routerLink anchor) or the UI control
 // that triggers the route. Menu items (the Add menu's types, the account
-// menu's Lock) are [role="menuitem"], not <button>s. Every step waits for
-// its element with a timeout and returns a structured error naming the
-// failed step, so a Butler call never hangs and a failure is diagnosable.
+// menu's Lock) are [role="menuitem"], not <button>s. The account menu
+// itself only exists once its trigger (the top-nav avatar button) is
+// clicked. Owner/Collection are bit-select (ng-select) dropdowns: their
+// options are [role="option"] (.ng-option) inside the panel appended to
+// <body>, not menuitems or <button>s, so option lookup is scoped to the
+// panel. Registration is two-step and lands on #/setup-extension, which
+// the handler dismisses ("Add it later" -> "Skip to web app"); the first
+// vault visit shows a "You're in! Welcome to Bitwarden" tour, which the
+// handler skips — register only returns once #/vault is showing. Every
+// step waits for its element with a timeout and returns a structured
+// error naming the failed step, so a Butler call never hangs and a
+// failure is diagnosable.
 //
 // The file is also require()-able in Node (UMD): the Node test exercises
 // validateArgs() without a DOM; init() and the handlers are browser-only.
@@ -121,7 +130,7 @@
   // First visible menu item whose text contains `text`
   // (case-insensitive). Menu items are [role="menuitem"] (Bitwarden
   // bit-menu); falls back to buttons/links inside a menu container.
-  // The Add menu's item types (Login, Secure note) and the account
+  // The Add menu's item types (Login, Note, ...) and the account
   // menu's Lock are menuitems, not <button>s, so findButton misses them.
   function findMenuItem(text) {
     var needle = text.toLowerCase();
@@ -141,6 +150,39 @@
         var ct = (c.textContent || '').trim().toLowerCase();
         if (ct.indexOf(needle) !== -1) return c;
       }
+    }
+    return null;
+  }
+
+  // First visible option inside an open ng-select dropdown panel whose
+  // text contains `text` (case-insensitive). Owner/Collection are
+  // bit-select (ng-select) dropdowns: the panel is appended to <body>
+  // (appendTo="body") and its options are [role="option"] (.ng-option)
+  // divs — NOT menuitems and NOT <button>s. Scoping the search to the
+  // panel keeps a page-wide findButton/findMenuItem from matching
+  // unrelated controls that share the option's text (e.g. the sidebar
+  // vault filter button for the same organization).
+  function findDropdownOption(text) {
+    var needle = text.toLowerCase();
+    var opts = document.querySelectorAll('.ng-dropdown-panel [role="option"], ng-dropdown-panel [role="option"]');
+    for (var i = 0; i < opts.length; i++) {
+      var el = opts[i];
+      if (!isVisible(el)) continue;
+      var t = (el.textContent || '').trim().toLowerCase();
+      if (t.indexOf(needle) !== -1) return el;
+    }
+    return null;
+  }
+
+  // First visible, enabled option inside an open ng-select dropdown
+  // panel (or null). Used to pick an organization's first collection.
+  function findFirstDropdownOption() {
+    var opts = document.querySelectorAll('.ng-dropdown-panel [role="option"], ng-dropdown-panel [role="option"]');
+    for (var i = 0; i < opts.length; i++) {
+      var el = opts[i];
+      if (!isVisible(el)) continue;
+      if (el.classList && el.classList.contains('ng-option-disabled')) continue;
+      return el;
     }
     return null;
   }
@@ -321,9 +363,13 @@
       }
       throw new Error('option "' + optionText + '" not found in "' + fieldLabel + '"');
     }
-    // Custom dropdown: click the trigger, then the menu item.
+    // Custom dropdown (bit-select / ng-select): click the trigger, then
+    // the option inside the dropdown panel. The panel's options are
+    // [role="option"] divs; a page-wide button/menuitem search would
+    // match unrelated controls with the same text (e.g. the sidebar
+    // vault filter), so the lookup is scoped to the panel.
     field.click();
-    var item = await waitFor(function () { return findMenuItem(optionText) || findButton(optionText); }, timeoutMs || 15000, 'option "' + optionText + '" for "' + fieldLabel + '"');
+    var item = await waitFor(function () { return findDropdownOption(optionText); }, timeoutMs || 15000, 'option "' + optionText + '" for "' + fieldLabel + '"');
     item.click();
   }
 
@@ -342,15 +388,32 @@
       }
       throw new Error('no options in "' + fieldLabel + '"');
     }
+    // Custom dropdown (bit-select / ng-select): click the trigger, then
+    // the first option inside the dropdown panel (see findDropdownOption
+    // — the options are [role="option"], not menuitems).
     field.click();
-    var item = await waitFor(function () {
-      var items = document.querySelectorAll('[role="menuitem"]');
-      for (var i = 0; i < items.length; i++) {
-        if (isVisible(items[i])) return items[i];
-      }
-      return null;
-    }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
+    var item = await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
     item.click();
+  }
+
+  // Dismiss the first-visit "You're in! Welcome to Bitwarden" tour if
+  // it is showing; harmless if it is not. The tour is an overlay on the
+  // vault page with "Skip" / "Start tour" buttons. Polls briefly because
+  // the tour can appear a moment after the vault page loads.
+  async function dismissWelcomeTour() {
+    var deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      var bodyText = document.body ? (document.body.innerText || '') : '';
+      if (bodyText.indexOf("You're in!") !== -1 || bodyText.indexOf('Welcome to Bitwarden') !== -1) {
+        var skip = findButton('Skip');
+        if (skip) {
+          skip.click();
+          await sleep(500);
+        }
+        return;
+      }
+      await sleep(250);
+    }
   }
 
   // --- handlers -----------------------------------------------------------
@@ -400,6 +463,25 @@
         return h.indexOf('#/vault') === 0 || h.indexOf('#/login') === 0 || h.indexOf('#/setup-extension') === 0
           ? true : null;
       }, 30000, 'vault, setup-extension, or login page after registration');
+      // A fresh registration lands on the extension promotion page
+      // (#/setup-extension), which has no link to #/vault — later
+      // actions would all fail with "no navigation link". Dismiss it:
+      // "Add it later" opens a confirm dialog, "Skip to web app"
+      // lands on #/vault. The first vault visit also shows the
+      // "You're in! Welcome to Bitwarden" tour — skip it. Only return
+      // once the vault is showing, so later actions can navigate from it.
+      if (window.location.hash.indexOf('#/login') === 0) {
+        // Registered but not logged in; the account was still created.
+        return okOut({ email: args.email, created: true });
+      }
+      if (window.location.hash.indexOf('#/setup-extension') === 0) {
+        await clickButton('Add it later');
+        await clickButton('Skip to web app');
+        await waitFor(function () {
+          return window.location.hash.indexOf('#/vault') === 0 ? true : null;
+        }, 30000, 'vault page after setup-extension');
+      }
+      await dismissWelcomeTour();
       return okOut({ email: args.email, created: true });
     } catch (e) {
       return err('ui_failed', 'register_account: ' + e.message);
@@ -443,7 +525,10 @@
     var v = validateArgs('create_secure_note', args);
     if (!v.ok) return v;
     try {
-      await openAddItemDialog('Secure note');
+      // The Add menu's item is called "Note", not "Secure note"
+      // (menu items: Login, Card, Identity, Note, SSH key, Folder,
+      // Collection).
+      await openAddItemDialog('Note');
       await fillField('Name', args.name);
       var notes = findInputByLabel('Notes');
       if (!notes) throw new Error('notes field not found');
@@ -459,6 +544,25 @@
     }
   }
 
+  // Open the account menu in the top nav. The menu's trigger is the
+  // avatar button (a <button> containing a dynamic-avatar and the user
+  // name); the menu items ("Account settings", "Get help", "Get the
+  // apps", "Lock now", "Log out") only exist once the menu is open, so
+  // looking for the "Lock" menuitem without opening it first never
+  // finds anything.
+  async function openAccountMenu() {
+    var trigger = await waitFor(function () {
+      var avatars = document.querySelectorAll('button dynamic-avatar');
+      for (var i = 0; i < avatars.length; i++) {
+        var btn = avatars[i].closest('button');
+        if (btn && isVisible(btn)) return btn;
+      }
+      return null;
+    }, 15000, 'account menu trigger button');
+    trigger.click();
+    await waitFor(function () { return findMenuItem('Lock'); }, 15000, 'account menu');
+  }
+
   async function lockUnlockVault(args) {
     var v = validateArgs('lock_unlock_vault', args);
     if (!v.ok) return v;
@@ -468,22 +572,25 @@
         if (window.location.hash.indexOf('#/lock') === 0) {
           return okOut({ action: 'lock', locked: true });
         }
-        // Lock lives in the account menu (side nav): click its "Lock"
-        // menuitem. There is no direct link to #/lock, and setting the
-        // hash does not route.
+        // Lock lives in the account menu (top nav): first click the
+        // avatar button to open the menu, then its "Lock now"
+        // menuitem. There is no direct link to #/lock, and setting
+        // the hash does not route.
         await navigate('vault');
-        var lockItem = await waitFor(function () {
-          return findMenuItem('Lock') || findButton('Lock');
-        }, 15000, 'Lock menu item');
+        await openAccountMenu();
+        var lockItem = findMenuItem('Lock');
+        if (!lockItem) throw new Error('Lock menu item not found');
         lockItem.click();
         await waitFor(function () { return findInputByLabel('Master password'); }, 15000, 'lock page password field');
         return okOut({ action: 'lock', locked: true });
       }
       // unlock
       if (!args.masterPassword) return err('bad_args', 'masterPassword is required for unlock');
-      // Already on the vault page: already unlocked.
+      // Already on the vault page: already unlocked. Report it as such
+      // (alreadyUnlocked) so a caller can tell this call performed no
+      // lock->unlock round trip.
       if (window.location.hash.indexOf('#/vault') === 0) {
-        return okOut({ action: 'unlock', locked: false });
+        return okOut({ action: 'unlock', locked: false, alreadyUnlocked: true });
       }
       // The vault is locked, so the lock page (with the Master password
       // field) is already showing; no navigation is needed.
@@ -523,20 +630,27 @@
     }
   }
 
+  // Find the vault-list row for an item by name. The cipher list loads
+  // asynchronously after navigation — only the static chrome (e.g. the
+  // "Add" button) is present immediately — so callers must wait for the
+  // row instead of searching once and reporting "item not found".
+  function findVaultItemRow(itemName) {
+    var rows = document.querySelectorAll('a, button, [role="row"], tr');
+    for (var i = 0; i < rows.length; i++) {
+      var text = (rows[i].textContent || '').trim();
+      if (text.indexOf(itemName) !== -1) return rows[i];
+    }
+    return null;
+  }
+
   async function shareItem(args) {
     var v = validateArgs('share_item', args);
     if (!v.ok) return v;
     try {
       await navigate('vault');
-      await waitFor(function () { return findButton('Add'); }, 15000, 'vault list');
-      // Find the item row by name and open it.
-      var rows = document.querySelectorAll('a, button, [role="row"], tr');
-      var target = null;
-      for (var i = 0; i < rows.length; i++) {
-        var text = (rows[i].textContent || '').trim();
-        if (text.indexOf(args.itemName) !== -1) { target = rows[i]; break; }
-      }
-      if (!target) throw new Error('item not found in vault list: ' + args.itemName);
+      // Wait for the item row itself: the cipher list is still loading
+      // when the "Add" button first appears.
+      var target = await waitFor(function () { return findVaultItemRow(args.itemName); }, 15000, 'vault item "' + args.itemName + '"');
       target.click();
       // The view dialog has no Share button; sharing is Edit -> Owner.
       await clickButton('Edit');

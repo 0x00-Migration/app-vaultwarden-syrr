@@ -36,12 +36,24 @@ not route on a programmatic hash change); it clicks a real link (a
 routerLink anchor) or the UI control that triggers the route. Menu items
 (the Add menu's types, the account menu's Lock) are [role="menuitem"],
 not <button>s. The Add dialogs' confirm button is "Save" (the
-create-organization form uses "Submit"); sharing is Edit -> Owner (the
-view dialog has no Share button); register is a two-step flow — step 1
-(#/signup) takes Email + Name + "Continue", step 2 (#/finish-signup)
-takes the master password + confirmation, and register unchecks "Check
-known data breaches" before submitting (its external check fails in the
-sandbox and blocks registration). Every step waits for its element with a timeout
+create-organization form uses "Submit"); the Add menu's secure-note item
+is called "Note", not "Secure note". Sharing is Edit -> Owner (the
+view dialog has no Share button): the handler waits for the cipher list
+to load before looking for the item row, and Owner/Collection are
+bit-select (ng-select) dropdowns whose options are [role="option"] inside
+the panel appended to <body> — the lookup is scoped to the panel, never
+a page-wide button/menuitem search (which would match e.g. the sidebar
+vault filter). Lock opens the account menu first (the top-nav avatar
+button), then clicks its "Lock now" menuitem; unlock reports
+`alreadyUnlocked: true` when the vault was already unlocked (so a caller
+can tell no lock->unlock round trip happened). Register is a two-step
+flow — step 1 (#/signup) takes Email + Name + "Continue", step 2
+(#/finish-signup) takes the master password + confirmation, and register
+unchecks "Check known data breaches" before submitting (its external
+check fails in the sandbox and blocks registration) — and after
+registration it dismisses the #/setup-extension page ("Add it later" ->
+"Skip to web app") and the first-visit "You're in! Welcome to Bitwarden"
+tour (Skip), returning only once #/vault is showing. Every step waits for its element with a timeout
 and returns a structured error naming the failed step
 (`{ ok: false, error: { code, message } }`); a successful call returns
 `{ ok: true, output: {...} }`. Argument validation (`validateArgs`) runs
