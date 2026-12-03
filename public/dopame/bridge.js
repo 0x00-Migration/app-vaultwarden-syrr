@@ -359,6 +359,10 @@
     var v = validateArgs('register_account', args);
     if (!v.ok) return v;
     try {
+      // Registration is a TWO-STEP flow in web vault 2026.11.0:
+      //   step 1 (#/signup): Email + Name + "Continue"
+      //   step 2 (#/finish-signup?token=...): Master password + Confirm +
+      //     "Check known data breaches" checkbox + "Create account"
       // The register page lives at #/signup; the login page links to it
       // (data-testid="login-create-account-link"). Click the real link —
       // setting location.hash does not route in the Dopame webview.
@@ -367,23 +371,35 @@
           || document.querySelector('a[href="#/signup"]');
       }, 15000, 'create-account link on the login page');
       link.click();
+      // Wait for Angular to actually route to #/signup before touching
+      // any field: the login page also has Email and Master password
+      // fields, and filling those silently does nothing.
+      await waitFor(function () {
+        return window.location.hash === '#/signup' ? true : null;
+      }, 15000, 'navigation to #/signup');
+      // Step 1: Email + Name, then Continue.
       await fillField('Email', args.email);
-      await fillField('Master password', args.masterPassword);
-      var confirm = findInputByLabel('Confirm master password');
-      if (confirm) setInputValue(confirm, args.masterPassword);
       if (args.name) {
-        var nameField = findInputByLabel('Name');
-        if (nameField) setInputValue(nameField, args.name);
+        await fillField('Name', args.name);
       }
+      await clickButton('Continue');
+      // Step 2: wait for the finish-signup route, then fill the master
+      // password, confirm it, uncheck the breaches box and submit.
+      await waitFor(function () {
+        return window.location.hash.indexOf('#/finish-signup') === 0 ? true : null;
+      }, 15000, 'navigation to #/finish-signup');
+      await fillField('Master password', args.masterPassword);
+      await fillField('Confirm master password', args.masterPassword);
       // The "Check known data breaches" check calls an external service
       // that fails in the Dopame sandbox and blocks registration, so it
-      // must be off before submitting.
+      // must be off before submitting. (It is checked by default.)
       await uncheckByLabel('Check known data breaches');
       await clickButton('Create account');
       await waitFor(function () {
-        return window.location.hash.indexOf('#/vault') === 0 || window.location.hash.indexOf('#/login') === 0
+        var h = window.location.hash;
+        return h.indexOf('#/vault') === 0 || h.indexOf('#/login') === 0 || h.indexOf('#/setup-extension') === 0
           ? true : null;
-      }, 30000, 'vault or login page after registration');
+      }, 30000, 'vault, setup-extension, or login page after registration');
       return okOut({ email: args.email, created: true });
     } catch (e) {
       return err('ui_failed', 'register_account: ' + e.message);

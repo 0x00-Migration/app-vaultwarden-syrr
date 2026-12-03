@@ -37,9 +37,11 @@ routerLink anchor) or the UI control that triggers the route. Menu items
 (the Add menu's types, the account menu's Lock) are [role="menuitem"],
 not <button>s. The Add dialogs' confirm button is "Save" (the
 create-organization form uses "Submit"); sharing is Edit -> Owner (the
-view dialog has no Share button); register unchecks "Check known data
-breaches" before submitting (its external check fails in the sandbox and
-blocks registration). Every step waits for its element with a timeout
+view dialog has no Share button); register is a two-step flow — step 1
+(#/signup) takes Email + Name + "Continue", step 2 (#/finish-signup)
+takes the master password + confirmation, and register unchecks "Check
+known data breaches" before submitting (its external check fails in the
+sandbox and blocks registration). Every step waits for its element with a timeout
 and returns a structured error naming the failed step
 (`{ ok: false, error: { code, message } }`); a successful call returns
 `{ ok: true, output: {...} }`. Argument validation (`validateArgs`) runs
