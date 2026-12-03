@@ -475,18 +475,51 @@
   // choice leaves it open by design — so the check accepts either a
   // closed panel or the option showing aria-selected=true, and throws
   // if neither happens.
-  async function selectDropdownOptionByKeyboard(field, text, timeoutMs) {
-    // The keydown handler lives on the ng-select host element; the
-    // search input is inside it, so a keydown dispatched on the input
-    // bubbles to the handler. Focus the input first so the panel stays
-    // open.
-    var input = field;
-    if (field.tagName !== 'INPUT') {
-      var host = field.closest ? field.closest('.ng-select') : null;
-      var inp = host ? host.querySelector('input') : (field.querySelector ? field.querySelector('input') : null);
-      if (inp) input = inp;
+  // `fieldLabel` is the field's label: the input the keys are sent to
+  // is re-resolved from the live DOM before every key, because the
+  // ng-select re-renders (replacing its search input) when its options
+  // data resolves — e.g. the Collection field re-renders when the
+  // Owner changes, since its available collections depend on the
+  // Owner — so an input captured before the data resolves goes stale
+  // (isConnected === false) and keys sent to it have no effect
+  // (round-7 re-test: the stored Collections input
+  // bit-form-field-31-search was disconnected after the Owner change
+  // while the live one was bit-form-field-30-search, and Enter on the
+  // detached input did nothing — the keyboard mechanism itself was
+  // proven working on the live input).
+  async function selectDropdownOptionByKeyboard(field, text, timeoutMs, fieldLabel) {
+    // The search input for a field element (the ng-select host or its
+    // search input). The keydown handler lives on the ng-select host
+    // element; the search input is inside it, so a keydown dispatched
+    // on the input bubbles to the handler.
+    function inputFromField(f) {
+      if (!f) return null;
+      if (f.tagName === 'INPUT') return f;
+      var host = f.closest ? f.closest('.ng-select') : null;
+      var inp = host ? host.querySelector('input') : (f.querySelector ? f.querySelector('input') : null);
+      return inp || f;
     }
-    input.focus();
+    // The live input to send keys to. Re-resolves from the DOM whenever
+    // the captured input is detached (see above); falls back to the
+    // captured input when re-resolution finds nothing.
+    var input = inputFromField(field);
+    function liveInput() {
+      if (input && input.isConnected) return input;
+      var f = fieldLabel ? findFieldByLabel(fieldLabel) : null;
+      var ni = inputFromField(f);
+      if (ni) input = ni;
+      return input;
+    }
+    // Send one key to the live input, focusing it first so the panel
+    // stays open (focus is a no-op when it is already focused).
+    function key(k) {
+      var inp = liveInput();
+      if (!inp) throw new Error('dropdown input not found');
+      inp.focus();
+      dispatchKey(inp, 'keydown', k);
+    }
+    var firstInput = liveInput();
+    if (firstInput) firstInput.focus();
     // If no text is given, select the first option: read its text and
     // match it, so the navigation below lands on the first option even
     // if another item is already marked.
@@ -504,7 +537,7 @@
       if (marked) {
         var t = (marked.textContent || '').trim();
         if (t.toLowerCase().indexOf(target.toLowerCase()) !== -1) {
-          dispatchKey(input, 'keydown', 'Enter');
+          key('Enter');
           await sleep(400);
           // Verify the selection took. A single-select choice closes
           // the panel; a multi-select choice (e.g. the Collection
@@ -530,13 +563,13 @@
           // click does not hit-test).
           var panel = document.querySelector('.ng-dropdown-panel, ng-dropdown-panel');
           if (panel && isVisible(panel)) {
-            dispatchKey(input, 'keydown', 'Escape');
+            key('Escape');
             await sleep(300);
           }
           return marked;
         }
       }
-      dispatchKey(input, 'keydown', 'ArrowDown');
+      key('ArrowDown');
       await sleep(200);
       steps++;
       if (steps > 40) throw new Error('option "' + target + '" not found in dropdown (navigated 40 options)');
@@ -567,7 +600,7 @@
     // (round-5 re-test), so the option is not clicked.
     openDropdown(field);
     await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'dropdown options for "' + fieldLabel + '"');
-    await selectDropdownOptionByKeyboard(field, optionText, timeoutMs);
+    await selectDropdownOptionByKeyboard(field, optionText, timeoutMs, fieldLabel);
   }
 
   // Select the first available option in a field (for Collection: the
@@ -590,7 +623,7 @@
     // option by keyboard (see selectDropdownOptionByKeyboard).
     openDropdown(field);
     await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
-    await selectDropdownOptionByKeyboard(field, null, timeoutMs);
+    await selectDropdownOptionByKeyboard(field, null, timeoutMs, fieldLabel);
   }
 
   // Dismiss the first-visit "You're in! Welcome to Bitwarden" tour if
@@ -887,30 +920,25 @@
         var lockItem = findMenuItem('Lock');
         if (!lockItem) throw new Error('Lock menu item not found');
         lockItem.click();
-        // Locking triggers a backend SIGTERM restart ~100-200ms after
-        // the lock, which kills this in-flight action call, so the
-        // handler must return before the restart lands. The 250ms
-        // waitFor poll is too coarse (round-6 re-test: lock failed
-        // 2/2 — the poll at ~250ms came after the restart had already
-        // killed the call, "vaultwarden closed before it answered").
-        // Poll every 10ms for the lock page (#/lock, or a visible
-        // Master password field — findInputByLabel does NOT check
-        // visibility, and on the post-restart #/login page the field
-        // is in the DOM but invisible, so an invisible match proves
-        // nothing). If the page has not navigated within ~50ms
-        // (before the earliest restart), return anyway: the click was
-        // dispatched on a verified, visible "Lock now" menuitem and
-        // the lock always takes effect (measured across rounds);
-        // waiting longer only lets the restart kill the call. A lock
-        // that did not take effect is caught downstream — unlock then
-        // reports alreadyUnlocked: true instead of a real round trip.
-        var lockDeadline = Date.now() + 50;
-        while (Date.now() < lockDeadline) {
-          if (window.location.hash.indexOf('#/lock') === 0) return okOut({ action: 'lock', locked: true });
-          var pw = findInputByLabel('Master password');
-          if (pw && isVisible(pw)) return okOut({ action: 'lock', locked: true });
-          await sleep(10);
-        }
+        // Return synchronously, with zero awaits, immediately after
+        // the click. Locking triggers a backend SIGTERM restart
+        // ~284ms after the click, and the runtime's answer delivery
+        // takes ~285ms from handler return — so the answer only
+        // crosses the restart if the handler returns as early as
+        // possible (round-7 re-test: the handler returned within
+        // ~50ms of the click, but the answer was only ready 335ms
+        // after the click, 50ms after the backend had already
+        // exited, "vaultwarden closed before it answered"). The
+        // click was dispatched on a verified, visible "Lock now"
+        // menuitem and the lock always takes effect (measured across
+        // rounds), so returning without a confirmed navigation is
+        // still a real lock; a lock that did not take effect is
+        // caught downstream — unlock then reports alreadyUnlocked:
+        // true instead of a real round trip. If even this synchronous
+        // return still loses, the answer inherently cannot cross the
+        // restart the lock itself triggers (the lock reloads the page
+        // to #/login, which restarts the backend) — a runtime
+        // limitation, not a bridge bug.
         return okOut({ action: 'lock', locked: true });
       }
       // unlock

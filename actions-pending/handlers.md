@@ -65,7 +65,17 @@ mousedown/click on it (round-5 re-test: the panel opens on synthetic
 mousedown, but the option's synthetic mousedown never triggers
 selection); options are selected with the keyboard instead — ArrowDown
 moves the mark to the next option, Enter selects the marked one (the
-ng-select-native mechanism, from the vendor bundle). After Enter the
+ng-select-native mechanism, from the vendor bundle). The input the keys
+go to is re-resolved from the live DOM before every key, because the
+ng-select re-renders (replacing its search input) when its options data
+resolves — e.g. the Collection field re-renders when the Owner changes,
+since its available collections depend on the Owner — so an input
+captured before the data resolves goes stale (isConnected === false)
+and keys sent to it have no effect (round-7 re-test: the stored
+Collections input was disconnected after the Owner change while the
+live one was a different element, and Enter on the detached input did
+nothing, while the same keyboard logic on the live input selected the
+option). After Enter the
 selection is verified, not assumed: a single-select choice closes the
 panel, while a multi-select choice (e.g. Collection) leaves the panel
 open by design — the check accepts either a closed panel or the option
@@ -78,15 +88,19 @@ shows the organization — it does not return true on a sleep (round-5
 re-test: Save was blocked by "Input is required." yet the action
 reported success). Lock opens the account menu first (the
 top-nav avatar button), then clicks its "Lock now" menuitem and
-returns promptly: it fast-polls (10ms) for the lock page (#/lock, or a
-visible Master password field) and returns within ~50ms even if the
-page has not navigated yet, because the backend restart (~100-200ms
-after the lock) kills the in-flight action call — the 250ms waitFor
-poll was too coarse (round-6 re-test: lock failed 2/2, "vaultwarden
+returns synchronously, with zero awaits, immediately after the click:
+the backend restart (~284ms after the click) kills the in-flight
+action call, and the runtime's answer delivery takes ~285ms from
+handler return, so the answer only crosses the restart if the handler
+returns as early as possible (round-7 re-test: the handler returned
+within ~50ms of the click, but the answer was only ready 335ms after
+the click, 50ms after the backend had already exited, "vaultwarden
 closed before it answered"). The lock always takes effect, so a return
 without a confirmed navigation is still a real lock; a lock that did
 not take effect is caught downstream by unlock reporting
-alreadyUnlocked: true. Locking triggers a backend restart and a full
+alreadyUnlocked: true. If even the synchronous return still loses, the
+answer inherently cannot cross the restart the lock itself triggers —
+a runtime limitation, not a bridge bug. Locking triggers a backend restart and a full
 page reload to #/login (not #/lock), so unlock re-logs in from the
 login page (email — usually pre-filled by the web vault, or the
 optional `email` arg — + master password) when that is where the page
