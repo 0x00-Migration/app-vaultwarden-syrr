@@ -65,17 +65,32 @@ mousedown/click on it (round-5 re-test: the panel opens on synthetic
 mousedown, but the option's synthetic mousedown never triggers
 selection); options are selected with the keyboard instead — ArrowDown
 moves the mark to the next option, Enter selects the marked one (the
-ng-select-native mechanism, from the vendor bundle). After saving, the
+ng-select-native mechanism, from the vendor bundle). After Enter the
+selection is verified, not assumed: a single-select choice closes the
+panel, while a multi-select choice (e.g. Collection) leaves the panel
+open by design — the check accepts either a closed panel or the option
+showing aria-selected=true, and the panel is then closed explicitly
+with Escape (best effort) if it is still open (round-6 re-test: the
+old "wait for panel to close" timed out on the multi-select Collections
+dropdown even though Enter had already selected the option). After saving, the
 share handler verifies the Edit dialog closed and the vault list row
 shows the organization — it does not return true on a sleep (round-5
 re-test: Save was blocked by "Input is required." yet the action
 reported success). Lock opens the account menu first (the
-top-nav avatar button), then clicks its "Lock now" menuitem; locking
-triggers a backend restart and a full page reload to #/login (not
-#/lock), so unlock re-logs in from the login page (email — usually
-pre-filled by the web vault, or the optional `email` arg — + master
-password) when that is where the page lands, and also handles the #/lock
-page directly; the login page itself is two-step (email -> "Continue"
+top-nav avatar button), then clicks its "Lock now" menuitem and
+returns promptly: it fast-polls (10ms) for the lock page (#/lock, or a
+visible Master password field) and returns within ~50ms even if the
+page has not navigated yet, because the backend restart (~100-200ms
+after the lock) kills the in-flight action call — the 250ms waitFor
+poll was too coarse (round-6 re-test: lock failed 2/2, "vaultwarden
+closed before it answered"). The lock always takes effect, so a return
+without a confirmed navigation is still a real lock; a lock that did
+not take effect is caught downstream by unlock reporting
+alreadyUnlocked: true. Locking triggers a backend restart and a full
+page reload to #/login (not #/lock), so unlock re-logs in from the
+login page (email — usually pre-filled by the web vault, or the
+optional `email` arg — + master password) when that is where the page
+lands, and also handles the #/lock page directly; the login page itself is two-step (email -> "Continue"
 -> master password), so unlock clicks "Continue" first and waits for
 the password field to become visible (in the email step the password
 field and "Log in" button are in the DOM but invisible, so

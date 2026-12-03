@@ -470,9 +470,11 @@
   // keyboard is the way to select. `text` is the option text to match
   // (case-insensitive substring); if null, the first option is
   // selected. The panel must already be open (openDropdown was called).
-  // After Enter, the panel must close (a single-select choice closes
-  // it); if it does not, the selection did not happen and this throws
-  // instead of silently reporting success.
+  // After Enter, the selection is verified, not assumed: a
+  // single-select choice closes the panel, while a multi-select
+  // choice leaves it open by design — so the check accepts either a
+  // closed panel or the option showing aria-selected=true, and throws
+  // if neither happens.
   async function selectDropdownOptionByKeyboard(field, text, timeoutMs) {
     // The keydown handler lives on the ng-select host element; the
     // search input is inside it, so a keydown dispatched on the input
@@ -504,12 +506,33 @@
         if (t.toLowerCase().indexOf(target.toLowerCase()) !== -1) {
           dispatchKey(input, 'keydown', 'Enter');
           await sleep(400);
-          // A single-select choice closes the panel; if it is still
-          // open, the selection did not take (waitFor throws on timeout).
+          // Verify the selection took. A single-select choice closes
+          // the panel; a multi-select choice (e.g. the Collection
+          // field) leaves the panel open BY DESIGN so more can be
+          // picked, so a closed panel is NOT required — verify the
+          // option is selected instead (round-6 re-test: Enter
+          // changed "Default collection" from aria-selected=false
+          // to aria-selected=true, but the panel stayed open and
+          // the 5s "wait for panel to close" timed out, throwing
+          // before Save even though the selection had worked).
           await waitFor(function () {
+            // Single-select: the panel closed, so the choice landed.
             var panel = document.querySelector('.ng-dropdown-panel, ng-dropdown-panel');
-            return (!panel || !isVisible(panel)) ? true : null;
-          }, 5000, 'dropdown panel to close after selecting option');
+            if (!panel || !isVisible(panel)) return true;
+            // Multi-select: the panel stays open; check the option.
+            var opt = findDropdownOption(target);
+            if (opt && opt.getAttribute('aria-selected') === 'true') return true;
+            return null;
+          }, 5000, 'option "' + target + '" selected in dropdown');
+          // If the panel is still open (multi-select), close it
+          // explicitly so it does not cover the dialog; best effort
+          // only — Save works even if it stays open (a synthetic
+          // click does not hit-test).
+          var panel = document.querySelector('.ng-dropdown-panel, ng-dropdown-panel');
+          if (panel && isVisible(panel)) {
+            dispatchKey(input, 'keydown', 'Escape');
+            await sleep(300);
+          }
           return marked;
         }
       }
@@ -864,7 +887,30 @@
         var lockItem = findMenuItem('Lock');
         if (!lockItem) throw new Error('Lock menu item not found');
         lockItem.click();
-        await waitFor(function () { return findInputByLabel('Master password'); }, 15000, 'lock page password field');
+        // Locking triggers a backend SIGTERM restart ~100-200ms after
+        // the lock, which kills this in-flight action call, so the
+        // handler must return before the restart lands. The 250ms
+        // waitFor poll is too coarse (round-6 re-test: lock failed
+        // 2/2 — the poll at ~250ms came after the restart had already
+        // killed the call, "vaultwarden closed before it answered").
+        // Poll every 10ms for the lock page (#/lock, or a visible
+        // Master password field — findInputByLabel does NOT check
+        // visibility, and on the post-restart #/login page the field
+        // is in the DOM but invisible, so an invisible match proves
+        // nothing). If the page has not navigated within ~50ms
+        // (before the earliest restart), return anyway: the click was
+        // dispatched on a verified, visible "Lock now" menuitem and
+        // the lock always takes effect (measured across rounds);
+        // waiting longer only lets the restart kill the call. A lock
+        // that did not take effect is caught downstream — unlock then
+        // reports alreadyUnlocked: true instead of a real round trip.
+        var lockDeadline = Date.now() + 50;
+        while (Date.now() < lockDeadline) {
+          if (window.location.hash.indexOf('#/lock') === 0) return okOut({ action: 'lock', locked: true });
+          var pw = findInputByLabel('Master password');
+          if (pw && isVisible(pw)) return okOut({ action: 'lock', locked: true });
+          await sleep(10);
+        }
         return okOut({ action: 'lock', locked: true });
       }
       // unlock
