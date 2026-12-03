@@ -474,7 +474,11 @@
   // single-select choice closes the panel, while a multi-select
   // choice leaves it open by design — so the check accepts either a
   // closed panel or the option showing aria-selected=true, and throws
-  // if neither happens.
+  // if neither happens. If the marked option is already selected
+  // (a multi-select whose value was auto-selected, e.g. the
+  // Collection field after the Owner changes), Enter is skipped
+  // entirely: in a multi-select Enter toggles, so pressing it would
+  // deselect the option instead of selecting it.
   // `fieldLabel` is the field's label: the input the keys are sent to
   // is re-resolved from the live DOM before every key, because the
   // ng-select re-renders (replacing its search input) when its options
@@ -537,8 +541,27 @@
       if (marked) {
         var t = (marked.textContent || '').trim();
         if (t.toLowerCase().indexOf(target.toLowerCase()) !== -1) {
-          key('Enter');
-          await sleep(400);
+          // In a multi-select ng-select, Enter TOGGLES the marked
+          // option: pressing it on an option that is already selected
+          // DESELECTS it. Changing the Owner auto-selects the org's
+          // "Default collection" (round-8 re-test: the Collections
+          // chip count went 0 -> 1 right after the Owner Enter,
+          // before any Collections key was pressed), so the marked
+          // option can already be selected when we reach it — pressing
+          // Enter would unselect it, and the verification below would
+          // then wait 5s for aria-selected=true that never comes
+          // (round-8: Enter #1 on unselected -> aria-selected=true,
+          // chip appears; Enter #2 -> aria-selected=false, chip
+          // gone). So skip Enter when the option is already selected
+          // and go straight to the verification below, which passes
+          // immediately. Single-select is unaffected: Enter on an
+          // already-selected single-select option just re-selects the
+          // same value, and skipping it leaves the same value in
+          // place.
+          if (marked.getAttribute('aria-selected') !== 'true') {
+            key('Enter');
+            await sleep(400);
+          }
           // Verify the selection took. A single-select choice closes
           // the panel; a multi-select choice (e.g. the Collection
           // field) leaves the panel open BY DESIGN so more can be

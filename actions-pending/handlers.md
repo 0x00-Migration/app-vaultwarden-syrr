@@ -65,7 +65,13 @@ mousedown/click on it (round-5 re-test: the panel opens on synthetic
 mousedown, but the option's synthetic mousedown never triggers
 selection); options are selected with the keyboard instead — ArrowDown
 moves the mark to the next option, Enter selects the marked one (the
-ng-select-native mechanism, from the vendor bundle). The input the keys
+ng-select-native mechanism, from the vendor bundle). If the marked
+option is already selected, Enter is skipped: in a multi-select Enter
+toggles, so pressing it would deselect the option — changing the Owner
+auto-selects the org's "Default collection", so the Collection option
+is already selected when the bridge reaches it (round-8 re-test: the
+chip count went 0 -> 1 right after the Owner Enter, and a second Enter
+turned aria-selected back to false). The input the keys
 go to is re-resolved from the live DOM before every key, because the
 ng-select re-renders (replacing its search input) when its options data
 resolves — e.g. the Collection field re-renders when the Owner changes,
