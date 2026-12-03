@@ -17,30 +17,40 @@
 // Skeleton mode: if public/bin/vaultwarden is still the placeholder text
 // file (no ELF header), no Vaultwarden process is started. The backend
 // still answers: "/" serves a status page, /api/health reports
-// {status:"skeleton"}, and /__crypto-shim.js serves the (placeholder) shim.
+// {status:"skeleton"}, and /__crypto-shim.js serves the crypto shim.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createServer as createNetServer } from 'node:net'
+import { createSocket } from 'node:dgram'
 import { openSync, readSync, closeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
-import { CRYPTO_SHIM_SOURCE } from './crypto-shim.js'
+import { loadCryptoShimSource } from './crypto-shim.js'
 
 // --- package layout -------------------------------------------------------
 // The built package has backend/server.js next to web/ (web holds the files
-// copied from public/: bin/vaultwarden and web-vault/).
+// copied from public/: bin/vaultwarden, web-vault/ and vendor/).
 const BACKEND_DIR = dirname(fileURLToPath(new URL(import.meta.url)))
 const PACKAGE_WEB_DIR = join(BACKEND_DIR, '..', 'web')
 const BINARY_PATH = join(PACKAGE_WEB_DIR, 'bin', 'vaultwarden')
 const WEB_VAULT_DIR = join(PACKAGE_WEB_DIR, 'web-vault')
+
+// The crypto shim served at /__crypto-shim.js (noble + forge + shim.js from
+// public/vendor/, concatenated at startup; UA-only fallback if incomplete).
+const CRYPTO_SHIM_SOURCE = loadCryptoShimSource(PACKAGE_WEB_DIR)
 
 const PORT = Number(process.env.PORT || 3000)
 
 let vaultPort: number | null = null
 let vaultReady = false
 let vaultChild: ChildProcess | null = null
+// Set once startVaultwarden() runs: whether a real binary exists (skeleton
+// builds have none), and the promise for its startup, so the first page
+// load can wait briefly for Vaultwarden instead of serving the skeleton
+// page while the binary is still starting (~1.5s).
+let vaultBinaryReal = false
+let vaultStarting: Promise<void> | null = null
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -59,14 +69,28 @@ function isRealBinary(path: string): boolean {
 }
 
 function pickFreePort(): Promise<number> {
+  // Under acdev, net.Server.listen() is redirected to an AF_UNIX socket
+  // and address().port comes back as the requested port (0 for "any"), so
+  // a TCP probe cannot tell us a free port. A UDP bind(0) is not redirected
+  // (only a non-zero UDP port is refused) and its address().port is the
+  // real assigned port. UDP and TCP ports are separate namespaces, so the
+  // number is free for Rocket's TCP bind.
   return new Promise((resolve, reject) => {
-    const probe = createNetServer()
-    probe.once('error', reject)
-    probe.listen(0, '127.0.0.1', () => {
-      const port = (probe.address() as { port: number }).port
-      probe.close(() => resolve(port))
+    const sock = createSocket('udp4')
+    sock.once('error', reject)
+    sock.bind(0, '127.0.0.1', () => {
+      const port = (sock.address() as { port: number }).port
+      sock.close(() => resolve(port))
     })
   })
+}
+
+// Wait briefly for Vaultwarden to become ready (bounded: the first page
+// load should not hang if the binary fails to start). No-op in skeleton
+// mode or once startup has finished.
+async function waitForVaultReadyBriefly(timeoutMs = 6000): Promise<void> {
+  if (vaultReady || !vaultBinaryReal || !vaultStarting) return
+  await Promise.race([vaultStarting, sleep(timeoutMs)])
 }
 
 async function waitForVaultwarden(port: number, timeoutMs = 20000): Promise<boolean> {
@@ -85,11 +109,13 @@ async function waitForVaultwarden(port: number, timeoutMs = 20000): Promise<bool
 }
 
 async function startVaultwarden(): Promise<void> {
-  if (!isRealBinary(BINARY_PATH)) {
+  vaultBinaryReal = isRealBinary(BINARY_PATH)
+  if (!vaultBinaryReal) {
     console.log(`[vaultwarden] no real binary at ${BINARY_PATH} (skeleton mode)`)
     return
   }
   const port = await pickFreePort()
+  if (!port) throw new Error('[vaultwarden] could not pick a free port')
   const dataDir = process.env.ACDE_APP_DATA || process.cwd()
   const env = {
     ...process.env,
@@ -175,6 +201,12 @@ function skeletonPage(): string {
 }
 
 async function proxyToVaultwarden(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!vaultReady) {
+    // The binary may still be starting: give it a few seconds before
+    // reporting skeleton/bad-gateway, so the first page load does not
+    // serve the skeleton page just because Vaultwarden needs ~1.5s.
+    await waitForVaultReadyBriefly()
+  }
   if (!vaultReady || vaultPort === null) {
     res.writeHead(503, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ error: 'vaultwarden binary not installed yet (skeleton build)', status: 'skeleton' }))
@@ -243,6 +275,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return
   }
   if (url.pathname === '/' && !vaultReady) {
+    await waitForVaultReadyBriefly()
+    if (vaultReady) {
+      await proxyToVaultwarden(req, res)
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(skeletonPage())
     return
@@ -261,7 +298,7 @@ const server = createServer((req, res) => {
 // listen() is turned into an AF_UNIX socket by acdev's preload.
 server.listen(PORT, () => console.log(`[vaultwarden] backend listening on ${PORT}`))
 
-startVaultwarden().catch((err) => console.error(`[vaultwarden] startup error: ${(err as Error).message}`))
+vaultStarting = startVaultwarden().catch((err) => console.error(`[vaultwarden] startup error: ${(err as Error).message}`))
 
 function shutdown(): void {
   try {

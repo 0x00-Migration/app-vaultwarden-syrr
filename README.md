@@ -8,8 +8,11 @@ migration challenge.
 > real Linux x86_64 binary, extracted from the official
 > `vaultwarden/server:1.37.5-alpine` image (statically linked, verified
 > `Vaultwarden 1.37.5`). The backend spawns it instead of the skeleton
-> status page. The crypto.subtle shim is still a placeholder
-> (`src/crypto-shim.js`).
+> status page. **Crypto shim landed (2026-12-03).** The `crypto.subtle`
+> polyfill in `public/vendor/` is implemented and cross-validated against
+> Node's WebCrypto (16/16 checks pass, `node scripts/test-shim-node.mjs`);
+> the `isDev` build-time patch (`scripts/patch-web-vault.mjs`) is applied
+> to the bundled web vault. Box re-test in `acdev dev` is still pending.
 
 ## Original project
 
@@ -36,12 +39,34 @@ migration challenge.
 - **Sign-ups**: `SIGNUPS_ALLOWED=true`, `SIGNUPS_VERIFY=false` (upstream
   defaults), so registering needs no e-mail verification. WebSocket
   notifications stay off (`ENABLE_WEBSOCKET=false`, upstream default).
-- **crypto.subtle shim (`src/crypto-shim.js`)**: Dopame's page context
-  only provides `crypto.subtle.digest`, while the web vault also uses
-  PBKDF2, AES-CBC/GCM, RSA-OAEP and HMAC. The backend injects a shim
-  script (`/__crypto-shim.js`) into the web vault's HTML before `</head>`.
-  The shim will provide pure-JS implementations keeping the Bitwarden
-  encryption format unchanged. **Not implemented yet — placeholder only.**
+- **crypto.subtle shim (`public/vendor/`, loaded by `src/crypto-shim.js`)**:
+  Dopame's page context only provides `crypto.subtle.digest`, while the
+  web vault also uses PBKDF2, AES-CBC/GCM, RSA-OAEP and HMAC. The backend
+  injects a shim script (`/__crypto-shim.js`) into the web vault's HTML
+  before `</head>`. The shim provides pure-JS implementations keeping the
+  Bitwarden encryption format unchanged — noble for PBKDF2/HKDF/HMAC/
+  AES/ECDH/ECDSA, node-forge for RSA operations, native `BigInt`
+  Miller–Rabin for RSA key generation (forge's own generator never
+  finishes in this context). It also defines a desktop-Chrome
+  `navigator.userAgent` (Dopame's webview sends an empty UA, which
+  crashes the vault's `isMobile()` at boot). `digest` and
+  `getRandomValues` stay native. Validated in Node against the built-in
+  WebCrypto oracle: `node scripts/test-shim-node.mjs`, 16/16 pass
+  (details in `public/vendor/README.md`).
+- **isDev build-time patch (`scripts/patch-web-vault.mjs`, see
+  `patches/README.md`)**: the web vault refuses every `http://` API call
+  unless `platformUtilsService.isDev()` is true, and the built bundle
+  hardcodes `isDev(){return!1}`. Dopame pages run on `http://acde.local`,
+  so without the patch registration fails at the first step (`Insecure
+  URL not allowed`). The script replaces only the four HTTPS-guard
+  conditions in the bundled `main.*.js`, leaving `isDev()` itself alone.
+- **Backend readiness wait (`src/server.ts`)**: Vaultwarden needs ~1.5 s
+  to start, while the page reloads ~70 ms after the backend starts, so
+  the first paint used to be the skeleton page. The backend now waits
+  (bounded, 6 s) for Vaultwarden to answer before serving `/` or
+  proxying, and picks its ephemeral port with a UDP `bind(0)` instead of
+  `net.listen(0)` (acdev's preload turns `listen` into an AF_UNIX socket,
+  so `address().port` returned 0).
 - **Entry is `/`**: the window opens the web vault from the backend, so
   the vault is served by Vaultwarden itself, as upstream intends.
 
@@ -116,7 +141,13 @@ locally after download:
 ## Verification (core checklist)
 
 The challenge's core checklist (all four must pass in a clean environment).
-Status: **not verified yet** — the binary and the crypto shim are pending.
+Status: **shim validated in Node, end-to-end in `acdev dev` pending** —
+the crypto shim cross-checks 16/16 against Node's WebCrypto
+(`node scripts/test-shim-node.mjs`), and registration was already walked
+through end to end in a desktop browser against the real backend
+(2026-12-03, on the test box). What is still unproven is the same flow
+inside the Dopame `acdev dev` window, where two open questions remain
+(see Known issues).
 
 1. **Register an account and set a master password** — open the app,
    create an account on the register page. No e-mail step (sign-up
@@ -131,8 +162,42 @@ Status: **not verified yet** — the binary and the crypto shim are pending.
    Vaultwarden accepts the invitation directly. Share one item into the
    organization and check it shows up for the organization.
 
-Each item will be re-checked in `acdev dev` on Windows once the binary
-and the shim land.
+Each item will be re-checked in `acdev dev` on the test box once this
+round's changes land there.
+
+## Known issues and limitations
+
+- **Loading spinner in `acdev dev` (unresolved, 2026-12-03).** In the
+  Dopame dev window the vault mounts but stays on the "Loading" spinner
+  for 30+ minutes: `<app-root>` is present, the router is alive (setting
+  `location.hash` to `#/login` changes the URL), but `<router-outlet>`
+  never appears and no `/api/*` request is made. Per the bundle code
+  `AppComponent` shows the outlet when `loading` is false and the
+  constructor sets it false, so the mechanism is unexplained; no console
+  error and no uncaught exception. The crypto shim and the `isDev` patch
+  (both landed since) may change the picture — the spinner might have
+  been a knock-on of the UA crash or the rejected API calls — so this
+  needs a fresh look in the dev window before any workaround is invented.
+  Also on every load the acdev runtime itself logs
+  `TypeError: top.observe is not a function` (`acde-runtime:/page.js`),
+  which is organizer-side, not app code.
+- **Backend restarts on page navigation (dev only, likely).** In `acdev
+  dev`, every page navigation/refresh restarted the backend (SIGTERM).
+  The restarts coincided with repeated shim edits triggering rebuilds,
+  so they are most likely a dev-session rebuild behavior, not a
+  navigation behavior, and the installed package should not restart.
+  The backend now waits for Vaultwarden to be ready (bounded 6 s) so a
+  restart degrades to a brief wait instead of a skeleton page either way.
+  Still to confirm by watching backend logs across navigations in the
+  installed package.
+- **Crypto timings.** PBKDF2-SHA256 at 600k iterations (the vault's
+  default) takes ~2.8 s in the shim (async — the page stays responsive);
+  RSA-2048 key generation ~0.5–2 s; an RSA private-key decrypt ~1.4 s.
+  These happen once per login / key operation, not per keystroke.
+- **Shim scope.** AES-GCM only supports tagLength 128; no AES-CTR /
+  AES-KW; no Argon2id (the vault offers it as a KDF option but PBKDF2 is
+  the default); ECDH/ECDSA only P-256. Nothing on the core checklist
+  needs the missing pieces.
 
 ## AI tools used
 
@@ -144,14 +209,19 @@ and the shim land.
 ## Layout
 
 ```
-upstream/            Vaultwarden source, git submodule, pinned at 2b31cea
-patches/             patches to upstream, one per change (none yet)
+upstream/            Vaultwarden source, git submodule, pinned at 1.37.5 (6ed6921)
+patches/             patches to upstream (none yet) + web-vault patch notes
 public/
-  bin/vaultwarden    Vaultwarden Linux x86_64 binary (PLACEHOLDER for now)
-  web-vault/         bw_web_builds v2026.11.0 (no .map files)
+  bin/vaultwarden    Vaultwarden Linux x86_64 binary (real Alpine binary)
+  vendor/            crypto-shim vendor files (noble bundle, forge, shim.js)
+  web-vault/         bw_web_builds v2026.11.0 (no .map files; isDev-patched)
+scripts/
+  patch-web-vault.mjs   isDev build-time patch (run after a web-vault upgrade)
+  shim-vendor-entry.js  entry point for the noble vendor bundle
+  test-shim-node.mjs    Node cross-validation of the crypto shim (16 checks)
 src/
   server.ts          thin JS backend: spawn + reverse proxy + shim injection
-  crypto-shim.js     crypto.subtle polyfill (placeholder for now)
+  crypto-shim.js     loader: reads public/vendor/* into /__crypto-shim.js
 acde.config.jsonc    app config: id=vaultwarden, entry "/", backend
 index.html           redirect to "/" (the backend serves the pages)
 README.md            this file
