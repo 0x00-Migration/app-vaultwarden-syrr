@@ -40,13 +40,16 @@ setup-extension dialog's "Skip to web app" is one — so links are clicked
 with clickLink, not clickButton. The Add dialogs' confirm button is
 "Save" (the create-organization form uses "Submit"); the Add menu's
 secure-note item is called "Note", not "Secure note". A create call
-only reports success once the add-item dialog (a CDK dialog:
-cdk-dialog-container / bit-dialog) has closed AND the new item appears
-in the vault list — trusting the dialog closing alone reported success
-with nothing created (the old check waited for a
-`vault-add-item-dialog` element that does not exist in this web vault);
-a dialog left open by a failed call is closed (best-effort, Cancel or
-Escape) so the next call does not stack on a stale one. Sharing is Edit ->
+only reports success once there is creation evidence — the new item in
+the vault list, or the route showing the new item's view page
+(#/vault?action=view&itemId=...) — because Bitwarden opens the new
+item's View dialog right after Save, so "no dialog open" can never be
+true (round-5 re-test: the old check waited for that and timed out
+even on success); a dialog left open by a failed call is closed
+(best-effort, via its Cancel button or its aria-label="Close" icon
+button — the View dialog's close is an icon button with empty text,
+and a synthetic Escape does not close CDK dialogs here) so the next
+call does not stack on a stale one. Sharing is Edit ->
 Owner (the view dialog has no Share button): the handler waits for the
 cipher list to load before looking for the item, clicks the item-name
 button inside the row (the <tr> itself is not clickable — clicking it
@@ -57,8 +60,16 @@ button/menuitem search (which would match e.g. the sidebar vault
 filter) — and the panel only opens on mousedown, so the dropdown is
 opened by dispatching mousedown (+ mouseup/click) on the INNER
 .ng-select-container (the handler lives there, not on the outer
-.ng-select wrapper), and an option is likewise selected with mousedown,
-not a plain click. Lock opens the account menu first (the
+.ng-select wrapper). An option is NOT selected with a synthetic
+mousedown/click on it (round-5 re-test: the panel opens on synthetic
+mousedown, but the option's synthetic mousedown never triggers
+selection); options are selected with the keyboard instead — ArrowDown
+moves the mark to the next option, Enter selects the marked one (the
+ng-select-native mechanism, from the vendor bundle). After saving, the
+share handler verifies the Edit dialog closed and the vault list row
+shows the organization — it does not return true on a sleep (round-5
+re-test: Save was blocked by "Input is required." yet the action
+reported success). Lock opens the account menu first (the
 top-nav avatar button), then clicks its "Lock now" menuitem; locking
 triggers a backend restart and a full page reload to #/login (not
 #/lock), so unlock re-logs in from the login page (email — usually

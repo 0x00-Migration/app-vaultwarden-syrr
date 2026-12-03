@@ -30,8 +30,14 @@
 // mousedown, not on a plain click, so the dropdown is opened by
 // dispatching mousedown (+ mouseup/click) on the INNER
 // .ng-select-container (the handler lives there, not on the outer
-// .ng-select wrapper), and an option is likewise selected with
-// mousedown (+ mouseup/click), not a plain click.
+// .ng-select wrapper). An option is NOT selected with a synthetic
+// mousedown/click on it (round-5 re-test: the panel opens on synthetic
+// mousedown, but the option's synthetic mousedown never triggers
+// selection, and pointerdown is not an ng-select mechanism); options
+// are selected with the keyboard instead — ArrowDown moves the mark to
+// the next option, Enter selects the marked one (the ng-select-native
+// mechanism, from the vendor bundle: keydown -> ArrowDown ->
+// markNextItem, Enter -> toggleItem(markedItem)).
 // Registration is two-step and lands on #/setup-extension, which the
 // handler dismisses ("Add it later" -> "Skip to web app"); the first
 // vault visit shows a "You're in! Welcome to Bitwarden" tour, which the
@@ -42,11 +48,16 @@
 // "Continue" -> master password), so unlock clicks "Continue" first
 // and waits for the password field to become visible. Re-logging in
 // still proves the locked items are still there. The add-item dialog is
-// a CDK dialog (cdk-dialog-container / bit-dialog), and a create call
-// only reports success once the dialog has closed AND the new item
-// appears in the vault list — trusting the dialog alone reported
-// success with nothing created; a dialog left open by a failed call is
-// closed (best-effort) so the next call does not stack on a stale one.
+// a CDK dialog (cdk-dialog-container / bit-dialog). A create call only
+// reports success once there is creation evidence — the new item in the
+// vault list, or the route showing the new item's view page
+// (#/vault?action=view&itemId=...) — because Bitwarden opens the new
+// item's View dialog right after Save, so "no dialog open" can never be
+// true (round-5 re-test). A dialog left open by a failed call is closed
+// (best-effort, via its Cancel button or its aria-label="Close" icon
+// button — the View dialog's close is an icon button with empty text,
+// and a synthetic Escape does not close CDK dialogs here) so the next
+// call does not stack on a stale one.
 // Every step waits for its element with a timeout and returns a
 // structured error naming the failed step, so a Butler call never hangs
 // and a failure is diagnosable.
@@ -401,6 +412,20 @@
     target.dispatchEvent(ev);
   }
 
+  // Dispatch a keyboard event on a target (KeyboardEvent when
+  // available). The keydown must bubble so it reaches the ng-select
+  // host's keydown handler.
+  function dispatchKey(target, type, key) {
+    var ev;
+    if (typeof KeyboardEvent !== 'undefined') {
+      ev = new KeyboardEvent(type, { key: key, bubbles: true, cancelable: true });
+    } else {
+      ev = new Event(type, { bubbles: true, cancelable: true });
+      ev.key = key;
+    }
+    target.dispatchEvent(ev);
+  }
+
   // Open an ng-select dropdown panel. A plain HTMLElement.click() only
   // fires `click`, but ng-select opens on mousedown — clicking the
   // combobox input leaves the panel closed (round-3 re-test: focus() +
@@ -421,14 +446,79 @@
     dispatchMouse(target, 'click');
   }
 
-  // Click a dropdown option the way ng-select expects it: the option
-  // only registers the selection on mousedown, so a plain .click() on
-  // it does not select it (round-4 re-test: clicking "Default
-  // collection" did not select it; mousedown+mouseup+click did).
-  function clickDropdownOption(el) {
-    dispatchMouse(el, 'mousedown');
-    dispatchMouse(el, 'mouseup');
-    dispatchMouse(el, 'click');
+  // The currently marked option in an open ng-select dropdown panel
+  // (or null). ng-select marks the current option with the
+  // ng-option-marked class; ArrowDown moves the mark, Enter selects the
+  // marked item.
+  function findMarkedDropdownOption() {
+    var opts = document.querySelectorAll('.ng-dropdown-panel .ng-option-marked, ng-dropdown-panel .ng-option-marked');
+    for (var i = 0; i < opts.length; i++) {
+      if (isVisible(opts[i])) return opts[i];
+    }
+    return null;
+  }
+
+  // Select an ng-select option by keyboard: ArrowDown moves the mark to
+  // the next option, Enter selects the marked one. This is the
+  // ng-select-native mechanism (vendor bundle: the component's keydown
+  // handler maps ArrowDown -> markNextItem and Enter ->
+  // toggleItem(markedItem)). A synthetic mousedown/click on an option
+  // does NOT select it in this webview (round-5 re-test: dispatching
+  // mousedown+mouseup+click on the option left the panel open and the
+  // field empty), and pointerdown is not an ng-select mechanism (it
+  // only appears in the CDK overlay's outside-click handling), so the
+  // keyboard is the way to select. `text` is the option text to match
+  // (case-insensitive substring); if null, the first option is
+  // selected. The panel must already be open (openDropdown was called).
+  // After Enter, the panel must close (a single-select choice closes
+  // it); if it does not, the selection did not happen and this throws
+  // instead of silently reporting success.
+  async function selectDropdownOptionByKeyboard(field, text, timeoutMs) {
+    // The keydown handler lives on the ng-select host element; the
+    // search input is inside it, so a keydown dispatched on the input
+    // bubbles to the handler. Focus the input first so the panel stays
+    // open.
+    var input = field;
+    if (field.tagName !== 'INPUT') {
+      var host = field.closest ? field.closest('.ng-select') : null;
+      var inp = host ? host.querySelector('input') : (field.querySelector ? field.querySelector('input') : null);
+      if (inp) input = inp;
+    }
+    input.focus();
+    // If no text is given, select the first option: read its text and
+    // match it, so the navigation below lands on the first option even
+    // if another item is already marked.
+    var target = text;
+    if (!target) {
+      var first = findFirstDropdownOption();
+      if (!first) throw new Error('no options in dropdown');
+      target = (first.textContent || '').trim();
+      if (!target) throw new Error('first dropdown option has no text');
+    }
+    var deadline = Date.now() + (timeoutMs || 15000);
+    var steps = 0;
+    while (Date.now() < deadline) {
+      var marked = findMarkedDropdownOption();
+      if (marked) {
+        var t = (marked.textContent || '').trim();
+        if (t.toLowerCase().indexOf(target.toLowerCase()) !== -1) {
+          dispatchKey(input, 'keydown', 'Enter');
+          await sleep(400);
+          // A single-select choice closes the panel; if it is still
+          // open, the selection did not take (waitFor throws on timeout).
+          await waitFor(function () {
+            var panel = document.querySelector('.ng-dropdown-panel, ng-dropdown-panel');
+            return (!panel || !isVisible(panel)) ? true : null;
+          }, 5000, 'dropdown panel to close after selecting option');
+          return marked;
+        }
+      }
+      dispatchKey(input, 'keydown', 'ArrowDown');
+      await sleep(200);
+      steps++;
+      if (steps > 40) throw new Error('option "' + target + '" not found in dropdown (navigated 40 options)');
+    }
+    throw new Error('timeout waiting for option "' + target + '" in dropdown');
   }
 
   // Select an option in a field (a <select>, or a custom dropdown button
@@ -448,14 +538,13 @@
       throw new Error('option "' + optionText + '" not found in "' + fieldLabel + '"');
     }
     // Custom dropdown (bit-select / ng-select): open the panel with a
-    // mousedown (a plain click does not open it), then the option
-    // inside the dropdown panel. The panel's options are [role="option"]
-    // divs; a page-wide button/menuitem search would match unrelated
-    // controls with the same text (e.g. the sidebar vault filter), so
-    // the lookup is scoped to the panel.
+    // mousedown (a plain click does not open it), then select the option
+    // by keyboard (ArrowDown to move the mark, Enter to select). A
+    // synthetic mousedown/click on the option does not select it
+    // (round-5 re-test), so the option is not clicked.
     openDropdown(field);
-    var item = await waitFor(function () { return findDropdownOption(optionText); }, timeoutMs || 15000, 'option "' + optionText + '" for "' + fieldLabel + '"');
-    clickDropdownOption(item);
+    await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'dropdown options for "' + fieldLabel + '"');
+    await selectDropdownOptionByKeyboard(field, optionText, timeoutMs);
   }
 
   // Select the first available option in a field (for Collection: the
@@ -474,12 +563,11 @@
       throw new Error('no options in "' + fieldLabel + '"');
     }
     // Custom dropdown (bit-select / ng-select): open the panel with a
-    // mousedown (a plain click does not open it), then the first option
-    // inside the dropdown panel (see findDropdownOption — the options
-    // are [role="option"], not menuitems).
+    // mousedown (a plain click does not open it), then select the first
+    // option by keyboard (see selectDropdownOptionByKeyboard).
     openDropdown(field);
-    var item = await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
-    clickDropdownOption(item);
+    await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
+    await selectDropdownOptionByKeyboard(field, null, timeoutMs);
   }
 
   // Dismiss the first-visit "You're in! Welcome to Bitwarden" tour if
@@ -502,63 +590,103 @@
     }
   }
 
-  // The add-item dialog is a CDK dialog: a <cdk-dialog-container>
-  // holding a <bit-dialog> with the cipher form. (The old success check
-  // waited for a <vault-add-item-dialog> element, which does not exist
-  // in this web vault at runtime — the wait passed immediately and
-  // reported success even when nothing was created, round-4 re-test.)
-  // Return the visible dialog container holding the cipher form, or null.
-  function findAddItemDialog() {
+  // Any open CDK dialog (Add, View, or Edit) — a visible
+  // cdk-dialog-container holding a bit-dialog. Used for cleanup: a
+  // dialog left open by a failed call must be closed so the next call
+  // does not stack on it. (The old helper only looked for the Add
+  // dialog, but the View dialog that opens after a successful create
+  // is the same kind of container and also goes stale.)
+  function findOpenDialog() {
     var containers = document.querySelectorAll('cdk-dialog-container');
     for (var i = 0; i < containers.length; i++) {
       var c = containers[i];
       if (!isVisible(c)) continue;
       if (c.querySelector('bit-dialog')) return c;
-      // Fallback: a container holding the cipher form's Name field.
-      var labels = c.querySelectorAll('label');
-      for (var j = 0; j < labels.length; j++) {
-        if ((labels[j].textContent || '').trim().toLowerCase() === 'name') return c;
+    }
+    return null;
+  }
+
+  // A visible dialog containing a Save button (an Add or Edit dialog).
+  // The View dialog has Edit/Archive/Delete and no Save, so after a
+  // successful share save the Edit dialog closes and no Save dialog
+  // remains. Used to verify a save actually went through.
+  function findSaveDialog() {
+    var containers = document.querySelectorAll('cdk-dialog-container');
+    for (var i = 0; i < containers.length; i++) {
+      var c = containers[i];
+      if (!isVisible(c)) continue;
+      var buttons = c.querySelectorAll('button');
+      for (var j = 0; j < buttons.length; j++) {
+        if (!isVisible(buttons[j])) continue;
+        if ((buttons[j].textContent || '').trim().toLowerCase() === 'save') return c;
       }
     }
     return null;
   }
 
-  // Close any add-item dialog left open by a failed call, so a fresh
-  // call does not stack a second dialog on top of a stale one (stale
-  // dialogs pile up and field lookups hit the wrong one — round-4
-  // re-test found 3 stacked dialogs). Best-effort: if it cannot be
+  // Close any dialog left open by a failed call, so a fresh call does
+  // not stack a second dialog on top of a stale one (stale dialogs
+  // pile up and field lookups hit the wrong one — round-4 re-test
+  // found 3 stacked dialogs; round-5 found the View dialog left open
+  // after a create). Loops until no dialog is open: a failed call can
+  // leave more than one behind. Best-effort: if a dialog cannot be
   // closed, the caller proceeds anyway.
+  // Closing: prefer the dialog's Cancel button (Add/Edit dialogs),
+  // else the icon Close button (aria-label="Close" — the View dialog's
+  // close is an icon button with empty text, so findButton, which only
+  // compares textContent, never finds it). A synthetic Escape does NOT
+  // close CDK dialogs in this webview (round-5 re-test: still 2
+  // dialogs after dispatching it twice), so it is only a last resort.
   async function closeAddItemDialogIfOpen() {
     try {
-      var dlg = findAddItemDialog();
-      if (!dlg) return;
-      var cancel = null;
-      var buttons = dlg.querySelectorAll('button');
-      for (var i = 0; i < buttons.length; i++) {
-        if ((buttons[i].textContent || '').trim().toLowerCase() === 'cancel') { cancel = buttons[i]; break; }
+      var deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        var dlg = findOpenDialog();
+        if (!dlg) return;
+        var cancel = null, closeBtn = null;
+        var buttons = dlg.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) {
+          var b = buttons[i];
+          if (!isVisible(b)) continue;
+          var t = (b.textContent || '').trim().toLowerCase();
+          if (t === 'cancel' && !cancel) cancel = b;
+          var al = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+          if (al === 'close' && !closeBtn) closeBtn = b;
+        }
+        if (cancel) {
+          cancel.click();
+        } else if (closeBtn) {
+          closeBtn.click();
+        } else {
+          // Last resort: Escape (does not close CDK dialogs here, but
+          // harmless to try).
+          dispatchKey(document, 'keydown', 'Escape');
+        }
+        await sleep(500);
       }
-      if (cancel && isVisible(cancel)) {
-        cancel.click();
-      } else {
-        // Escape also closes CDK dialogs.
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-      }
-      await waitFor(function () { return !findAddItemDialog() ? true : null; }, 5000, 'stale add-item dialog to close');
     } catch (e) {
       // Best-effort only; the caller proceeds and may still succeed.
     }
   }
 
-  // Wait for the add-item dialog to actually close, then verify the
-  // item really exists in the vault list. Dialog closing alone is not
-  // proof — the old check waited for a non-existent element and passed
-  // immediately, reporting success with zero POST /api/ciphers
-  // (round-4 re-test). The cipher must appear in the vault list.
+  // Wait for an item to actually be created. Bitwarden opens the new
+  // item's View dialog right after Save (the hash becomes
+  // #/vault?action=view&itemId=... and the item appears in the vault
+  // list), so waiting for "no dialog open" can never pass — the old
+  // check waited for that and timed out even on success, while the
+  // round-4 check (a non-existent element) passed immediately with
+  // nothing created. Instead wait for creation evidence: the item in
+  // the vault list, or the route showing the new item's view page. If
+  // nothing was created (e.g. the form was invalid and Save did
+  // nothing), neither appears and this times out — correctly reporting
+  // failure.
   async function waitForAddItemCreated(name) {
     await waitFor(function () {
-      return !findAddItemDialog() ? true : null;
-    }, 15000, 'add-item dialog to close');
-    await waitFor(function () { return findVaultItemRow(name); }, 15000, 'created item "' + name + '" in the vault list');
+      if (findVaultItemRow(name)) return true;
+      var m = /[?&]itemId=([^&#]+)/.exec(window.location.hash || '');
+      if (m) return true;
+      return null;
+    }, 15000, 'created item "' + name + '" in the vault list');
   }
 
   // --- handlers -----------------------------------------------------------
@@ -902,7 +1030,30 @@
       await selectFieldOption('Owner', args.organizationName);
       await selectFirstFieldOption('Collection');
       await clickButton('Save');
-      await sleep(1500);
+      // Verify the share actually persisted — do not return true on a
+      // sleep. If validation blocked the save (e.g. Owner empty), the
+      // Edit dialog stays open and nothing was shared (round-5 re-test:
+      // Save was blocked by "Input is required." yet the action
+      // reported success, and the Edit dialog was left open). First
+      // wait for the Edit dialog to close (a dialog with a Save button
+      // is an Add/Edit dialog; the View dialog has Edit/Archive/Delete
+      // and no Save), then re-check the vault list row shows the
+      // organization, proving the share persisted.
+      await waitFor(function () { return !findSaveDialog() ? true : null; }, 15000, 'edit dialog to close after share save');
+      await waitFor(function () {
+        var row = findVaultItemRow(args.itemName);
+        if (!row) return null;
+        // Walk up to the row (tr / [role="row"]) and check its text
+        // for the organization name.
+        var node = row;
+        while (node && node !== document.body) {
+          if (node.tagName === 'TR' || node.getAttribute('role') === 'row') {
+            return (node.textContent || '').indexOf(args.organizationName) !== -1 ? true : null;
+          }
+          node = node.parentElement;
+        }
+        return null;
+      }, 15000, 'shared item "' + args.itemName + '" showing organization "' + args.organizationName + '" in the vault list');
       return okOut({ itemName: args.itemName, organizationName: args.organizationName, shared: true });
     } catch (e) {
       return err('ui_failed', 'share_item: ' + e.message);
