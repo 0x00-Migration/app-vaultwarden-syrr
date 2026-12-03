@@ -167,29 +167,32 @@ round's changes land there.
 
 ## Known issues and limitations
 
-- **Loading spinner in `acdev dev` (unresolved, 2026-12-03).** In the
-  Dopame dev window the vault mounts but stays on the "Loading" spinner
-  for 30+ minutes: `<app-root>` is present, the router is alive (setting
-  `location.hash` to `#/login` changes the URL), but `<router-outlet>`
-  never appears and no `/api/*` request is made. Per the bundle code
-  `AppComponent` shows the outlet when `loading` is false and the
-  constructor sets it false, so the mechanism is unexplained; no console
-  error and no uncaught exception. The crypto shim and the `isDev` patch
-  (both landed since) may change the picture — the spinner might have
-  been a knock-on of the UA crash or the rejected API calls — so this
-  needs a fresh look in the dev window before any workaround is invented.
-  Also on every load the acdev runtime itself logs
-  `TypeError: top.observe is not a function` (`acde-runtime:/page.js`),
-  which is organizer-side, not app code.
-- **Backend restarts on page navigation (dev only, likely).** In `acdev
-  dev`, every page navigation/refresh restarted the backend (SIGTERM).
-  The restarts coincided with repeated shim edits triggering rebuilds,
-  so they are most likely a dev-session rebuild behavior, not a
-  navigation behavior, and the installed package should not restart.
-  The backend now waits for Vaultwarden to be ready (bounded 6 s) so a
-  restart degrades to a brief wait instead of a skeleton page either way.
-  Still to confirm by watching backend logs across navigations in the
-  installed package.
+- **Loading spinner in `acdev dev` (unresolved, 2026-12-03; root cause
+  located).** In the Dopame dev window the vault mounts but stays on the
+  "Loading" spinner: `<app-root>` is present, the router is alive, but
+  `<router-outlet>` never appears and the app makes no `/api/*` request.
+  The console shows the cause: `ChunkLoadError: Loading chunk 368
+  failed. (timeout: http://acde.local/368.dd90ada963c9a7174786.js)` →
+  `IpcService not initialized. Call init() first.` Chunk 368 is the
+  Bitwarden WASM SDK. The file exists in the package (24,360 bytes) and
+  loads fine when fetched or injected manually from the same page (13
+  ms), so the failure is specific to the runtime's handling of the first
+  dynamically inserted script at boot — not our code, and not fixable
+  from the repo side. It is the current blocker: until it is fixed (or a
+  workaround exists) the dev window never reaches the login page. Also
+  on every load the acdev runtime itself logs
+  `TypeError: top.observe is not a function` (`acde-runtime:/page.js`,
+  `Frame.followScheme` at boot), which may be related. Both need
+  reporting to the organizers.
+- **Backend restarts on page navigation (confirmed 2026-12-03, acdev
+  behavior).** Refreshing or navigating the page stops the backend
+  (SIGTERM, then SIGKILL after 2 s) and starts a new one, even with no
+  file changes — the earlier guess that rebuilds caused it was wrong.
+  Each navigation costs ~2 s shutdown + ~1.5 s Vaultwarden restart, but
+  the data directory is shared, so accounts and items survive. Not
+  fixable from the repo side; if the organizers confirm it is intended,
+  it stays as a known limitation, otherwise it is a second thing to
+  report.
 - **Crypto timings.** PBKDF2-SHA256 at 600k iterations (the vault's
   default) takes ~2.8 s in the shim (async — the page stays responsive);
   RSA-2048 key generation ~0.5–2 s; an RSA private-key decrypt ~1.4 s.
