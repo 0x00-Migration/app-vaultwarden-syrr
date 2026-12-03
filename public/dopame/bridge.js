@@ -196,7 +196,7 @@
 
   async function openAddItemDialog(typeLabel) {
     go('vault');
-    await clickButton('New item');
+    await clickButton('Add');
     await waitFor(function () {
       return document.querySelector('vault-add-item-dialog') || findButton(typeLabel);
     }, 15000, 'add-item dialog');
@@ -218,7 +218,7 @@
         var uri = findInputByLabel('URI');
         if (uri) setInputValue(uri, args.uri);
       }
-      await clickButton('Save');
+      await clickButton('Submit');
       await waitFor(function () {
         return !document.querySelector('vault-add-item-dialog') ? true : null;
       }, 15000, 'add-item dialog to close');
@@ -237,7 +237,7 @@
       var notes = findInputByLabel('Notes');
       if (!notes) throw new Error('notes field not found');
       setInputValue(notes, args.text);
-      await clickButton('Save');
+      await clickButton('Submit');
       await waitFor(function () {
         return !document.querySelector('vault-add-item-dialog') ? true : null;
       }, 15000, 'add-item dialog to close');
@@ -266,7 +266,7 @@
       if (!args.masterPassword) return err('bad_args', 'masterPassword is required for unlock');
       go('lock');
       await fillField('Master password', args.masterPassword);
-      await clickButton('Unlock');
+      await clickButton('Log in');
       await waitFor(function () {
         return window.location.hash.indexOf('#/vault') === 0 ? true : null;
       }, 30000, 'vault page after unlock');
@@ -286,7 +286,7 @@
         var billing = findInputByLabel('Billing email');
         if (billing) setInputValue(billing, args.billingEmail);
       }
-      var save = findButton('Save') || findButton('Create organization');
+      var save = findButton('Submit');
       if (!save) throw new Error('submit button not found');
       save.click();
       await waitFor(function () {
@@ -303,7 +303,7 @@
     if (!v.ok) return v;
     try {
       go('vault');
-      await waitFor(function () { return findButton('New item'); }, 15000, 'vault list');
+      await waitFor(function () { return findButton('Add'); }, 15000, 'vault list');
       // Find the item row by name and open it.
       var rows = document.querySelectorAll('a, button, [role="row"], tr');
       var target = null;
@@ -317,7 +317,7 @@
       await waitFor(function () { return findInputByLabel('Organization') || findButton(args.organizationName); }, 15000, 'share dialog');
       var orgBtn = findButton(args.organizationName);
       if (orgBtn) orgBtn.click();
-      var save = findButton('Save') || findButton('Share');
+      var save = findButton('Submit') || findButton('Share');
       if (!save) throw new Error('share confirm button not found');
       save.click();
       await sleep(1500);
