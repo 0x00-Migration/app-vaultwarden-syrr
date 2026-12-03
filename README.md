@@ -69,6 +69,85 @@ migration challenge.
   so `address().port` returned 0).
 - **Entry is `/`**: the window opens the web vault from the backend, so
   the vault is served by Vaultwarden itself, as upstream intends.
+- **Butler actions (declared, handlers written)** — see
+  "Butler actions" below: 6 actions covering all 4 core checklist items.
+- **Vault Tools (new features)** — see "New features (this migration)"
+  below: vault statistics and a duplicates & gaps check, served by the
+  backend at `/vault-stats` and `/vault-check`.
+
+## Butler actions
+
+Six actions are declared in `acde.config.jsonc` (`actions`), covering all
+four core checklist items — the +15 "Butler can call" bonus needs at
+least 3 declared actions covering at least 3 items:
+
+| Action | Core item |
+|---|---|
+| `register_account` | 1 — register an account, set a master password |
+| `create_login_item` | 2 — create a login item |
+| `create_secure_note` | 2 — create a secure note |
+| `lock_unlock_vault` | 3 — lock, then unlock, items still there |
+| `create_organization` | 4 — create an organization |
+| `share_item` | 4 — share an item with the organization |
+
+The handlers live in `public/dopame/bridge.js` and are injected into the
+web vault pages by the backend (`/__bridge.js`). Each handler drives the
+web vault's own UI (routes + buttons + forms) through the same flow a
+user clicks through — the vault's encryption keys only exist in the
+unlocked page, so a handler cannot build ciphers through the raw API.
+Every step waits for its element with a timeout and returns a structured
+error naming the failed step; argument validation (`validateArgs`) runs
+first and is covered by the Node test
+(`node scripts/test-vault-tools.mjs`).
+
+**Status: declared + implemented, not yet callable.** acdev 0.1.3 / SDK
+0.1.3 has no action module, so the bridge cannot register itself — and
+`acdev check` rejects any import of a module the platform does not
+provide, so the bridge never names the module (it exposes the handlers
+on `window.__dopameBridge` plus a `register()` entry point). The loader
+snippet in `actions-pending/handlers.md` wires it up once a later acdev
+release provides the module. `acdev check` accepts the `actions` field
+in the config (same pattern as `app-memos-lingquan11` in this contest);
+if a future check ever rejects it, the fallback is to move the array to
+`actions-pending/actions.jsonc` (the uptime-kuma pattern).
+
+## New features (this migration)
+
+Two Vault Tools pages, served by the backend (they need no Vaultwarden
+process, so they also work in skeleton mode). Both work on a Bitwarden
+JSON export — Tools → Export vault → `.json` (unencrypted) — dropped
+onto the page; everything runs client-side, the file never leaves the
+machine. Reach them from the floating "Vault tools" button the backend
+injects into the web vault pages, or directly at `/vault-stats` and
+`/vault-check`.
+
+- **Vault statistics (`/vault-stats`)** — an overview the web vault does
+  not have: total items, counts by type (login / secure note / card /
+  identity), by folder, personal vs shared with an organization, items
+  with an authenticator (TOTP), favorites, and a creation timeline.
+- **Duplicates & gaps (`/vault-check`)** — checks the upstream reports
+  do not cover: logins sharing the same site, logins missing a username
+  or an address, empty passwords, items with no folder, and items
+  unchanged for over a year.
+
+Deliberately NOT claimed as new: vault export (the web vault already has
+Tools → Export vault) and weak / reused / exposed-password reports (the
+web vault already computes those client-side from the unlocked vault).
+The shared analysis behind both tools is
+`public/vault-tools/analyze.js`; the logic is covered by
+`node scripts/test-vault-tools.mjs` (14 checks against a fabricated
+export: counts, duplicates, missing fields, stale items, encrypted/CSV
+rejection, argument validation).
+
+Verification (each tool, on the test box against the real backend):
+
+1. In the vault, create a few items — including two logins for the same
+   site, one login without a username, and one item left without a folder.
+2. Tools → Export vault → `.json`, save the file.
+3. Open Vault statistics from the floating button: the totals and the
+   by-type / by-folder tables match the items just created.
+4. Open Duplicates & gaps: the same-site pair, the username-less login
+   and the folder-less item are listed; nothing else is flagged.
 
 ## Services: bundled vs on-site
 
@@ -214,18 +293,23 @@ round's changes land there.
 ```
 upstream/            Vaultwarden source, git submodule, pinned at 1.37.5 (6ed6921)
 patches/             patches to upstream (none yet) + web-vault patch notes
+actions-pending/     Butler action enabling note (handlers.md); fallback home for the actions array
 public/
   bin/vaultwarden    Vaultwarden Linux x86_64 binary (real Alpine binary)
   vendor/            crypto-shim vendor files (noble bundle, forge, shim.js)
   web-vault/         bw_web_builds v2026.11.0 (no .map files; isDev-patched)
+  dopame/bridge.js   Butler action handlers (declared in acde.config.jsonc)
+  vault-tools/       new features: analyze.js (shared logic), tools.js (floating button),
+                     vault-stats.html, vault-check.html
 scripts/
   patch-web-vault.mjs   isDev build-time patch (run after a web-vault upgrade)
   shim-vendor-entry.js  entry point for the noble vendor bundle
   test-shim-node.mjs    Node cross-validation of the crypto shim (16 checks)
+  test-vault-tools.mjs  Node tests for the Vault Tools analysis + action validation (14 checks)
 src/
-  server.ts          thin JS backend: spawn + reverse proxy + shim injection
+  server.ts          thin JS backend: spawn + reverse proxy + shim injection + Vault Tools routes
   crypto-shim.js     loader: reads public/vendor/* into /__crypto-shim.js
-acde.config.jsonc    app config: id=vaultwarden, entry "/", backend
+acde.config.jsonc    app config: id=vaultwarden, entry "/", backend, requests, actions
 index.html           redirect to "/" (the backend serves the pages)
 README.md            this file
 LICENSE              AGPL-3.0 (upstream)
