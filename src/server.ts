@@ -39,18 +39,34 @@ const PACKAGE_WEB_DIR = join(BACKEND_DIR, '..', 'web')
 const BINARY_PATH = join(PACKAGE_WEB_DIR, 'bin', 'vaultwarden')
 const WEB_VAULT_DIR = join(PACKAGE_WEB_DIR, 'web-vault')
 
-// --- chunk 368 preload workaround ----------------------------------------
+// --- chunk 368 inline workaround -----------------------------------------
 // The web vault loads chunk 368 (the Bitwarden WASM SDK, 368.<hash>.js)
 // with a webpack dynamic import at startup. In the Dopame webview that
 // dynamic script load times out (webpack's 120 s default) and the app never
 // leaves the Loading spinner ("IpcService not initialized"), even though
 // the file is in the package and loads in ~13 ms when fetched manually.
-// Preloading the chunk in <head> lets webpack's import hit the browser
-// cache instead of issuing a fresh dynamic script load at startup. The
-// filename carries a content hash, so it is discovered at runtime from the
-// web-vault directory (not hardcoded); if discovery fails the app simply
-// runs without the workaround, exactly as before.
-function discoverChunk368(dir: string): string | null {
+//
+// Tried first: <link rel="preload" as="script"> in <head> (2026-12-03).
+// It did not help — the same ChunkLoadError still fired at 121 s, so the
+// dynamic script load itself is what breaks, not the fetch being slow.
+// What works instead: inline the chunk's source into the page before the
+// vault's main bundle runs. The chunk is a plain webpack JSONP push
+// (self.webpackChunk_bitwarden_web_vault.push([[368], ...])), and the main
+// bundle's runtime processes pre-queued pushes at init
+// (i.forEach(t.bind(null,0)) in main.*.js), so webpack's later import of
+// chunk 368 resolves immediately with no script tag inserted at all.
+// The chunk is 24 KB, has no </script> in it (verified), and the
+// replacement below escapes it anyway.
+//
+// The filename carries a content hash, so both the file and its source are
+// discovered at runtime from the web-vault directory (not hardcoded); if
+// discovery fails the app simply runs without the workaround, exactly as
+// before. One side effect: Vaultwarden's CSP is script-src 'self' with no
+// 'unsafe-inline', which would block the inline script, so the proxy adds
+// 'unsafe-inline' to script-src for the HTML responses it injects into
+// (see proxyToVaultwarden). The inlined code is our own vendored chunk,
+// same trust level as the external scripts already injected.
+function loadChunk368(dir: string): { file: string; source: string } | null {
   let files: string[] = []
   try {
     files = readdirSync(dir).filter((f) => /^368\..*\.js$/.test(f))
@@ -59,13 +75,19 @@ function discoverChunk368(dir: string): string | null {
     return null
   }
   if (files.length !== 1) {
-    console.error(`[vaultwarden] chunk-368 preload disabled: expected exactly one 368.*.js in ${dir}, found ${files.length}`)
+    console.error(`[vaultwarden] chunk-368 inline disabled: expected exactly one 368.*.js in ${dir}, found ${files.length}`)
     return null
   }
-  console.log(`[vaultwarden] preloading web-vault chunk 368: ${files[0]}`)
-  return files[0]
+  try {
+    const source = readFileSync(join(dir, files[0]), 'utf8')
+    console.log(`[vaultwarden] inlining web-vault chunk 368: ${files[0]} (${source.length} bytes)`)
+    return { file: files[0], source }
+  } catch (err) {
+    console.error(`[vaultwarden] chunk-368 read failed: ${(err as Error).message}`)
+    return null
+  }
 }
-const CHUNK_368_FILE = discoverChunk368(WEB_VAULT_DIR)
+const CHUNK_368 = loadChunk368(WEB_VAULT_DIR)
 
 // The crypto shim served at /__crypto-shim.js (noble + forge + shim.js from
 // public/vendor/, concatenated at startup; UA-only fallback if incomplete).
@@ -226,23 +248,22 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 
 function injectPageScripts(html: string): string {
   // The crypto shim first (the vault needs it before its own scripts run),
-  // then the Vault Tools entry point (floating button) and the Butler
-  // action bridge. All three are same-origin scripts served by this
-  // backend; none of them touches the vault's data. The chunk-368 preload
-  // (when discovered) goes first so the file is already in the browser
-  // cache before the vault's deferred main bundle runs; it is only added
-  // to the web-vault page itself (identified by <app-root), not to other
-  // HTML the backend may proxy.
+  // then the inlined chunk 368 (must execute before the vault's deferred
+  // main bundle, so webpack finds it already registered), then the Vault
+  // Tools entry point (floating button) and the Butler action bridge. All
+  // are same-origin; none of them touches the vault's data. The chunk
+  // inline is only added to the web-vault page itself (identified by
+  // <app-root), not to other HTML the backend may proxy.
   const tags = '<script src="/__crypto-shim.js"></script>'
+    + (CHUNK_368 && html.includes('<app-root')
+      ? `<script>${CHUNK_368.source.replace(/<\/script/gi, '<\\/script')}</script>`
+      : '')
     + '<script src="/__vault-tools.js"></script>'
     + '<script src="/__bridge.js"></script>'
-  const preload = CHUNK_368_FILE && html.includes('<app-root')
-    ? `<link rel="preload" as="script" href="/${CHUNK_368_FILE}">`
-    : ''
   if (html.includes('__crypto-shim.js')) return html
   const match = html.match(/<\/head\s*>/i)
-  if (match?.index !== undefined) return html.slice(0, match.index) + preload + tags + html.slice(match.index)
-  return preload + tags + html
+  if (match?.index !== undefined) return html.slice(0, match.index) + tags + html.slice(match.index)
+  return tags + html
 }
 
 function skeletonPage(): string {
@@ -305,8 +326,20 @@ async function proxyToVaultwarden(req: IncomingMessage, res: ServerResponse): Pr
   const contentType = upstream.headers.get('content-type') || ''
   if (contentType.includes('text/html')) {
     // Buffer HTML so the page scripts can be injected before </head>.
-    const html = injectPageScripts(await upstream.text())
+    const raw = await upstream.text()
+    const html = injectPageScripts(raw)
     delete outHeaders['content-length']
+    if (CHUNK_368 && raw.includes('<app-root')) {
+      // The inlined chunk 368 is blocked by Vaultwarden's CSP (script-src
+      // 'self', no 'unsafe-inline'), so add 'unsafe-inline' to script-src
+      // only, leaving every other directive untouched. Only for the
+      // web-vault page we actually inlined into.
+      const csp = outHeaders['content-security-policy']
+      const m = csp?.match(/script-src[^;]*/)
+      if (m && !m[0].includes("'unsafe-inline'")) {
+        outHeaders['content-security-policy'] = csp.replace(/script-src[^;]*/, (d) => `${d} 'unsafe-inline'`)
+      }
+    }
     res.writeHead(upstream.status, outHeaders)
     res.end(html)
     return
