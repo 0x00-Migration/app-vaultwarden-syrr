@@ -11,12 +11,12 @@
         "node-forge": "^1.4.4",
       },
       "devDependencies": {
-        "@acde/api": "file:/home/hatch/.acdev/versions/0.1.3/lib/acde-api",
+        "@acde/api": "https://pkgs.dopame.ai/acdev/0.1.3/acde-api-0.1.3.tar.gz",
       },
     },
   },
   "packages": {
-    "@acde/api": ["@acde/api@file:../../../../.acdev/versions/0.1.3/lib/acde-api", {}],
+    "@acde/api": ["@acde/api@https://pkgs.dopame.ai/acdev/0.1.3/acde-api-0.1.3.tar.gz", {}, "sha512-qTk5DgSK9nDsJubIn2r59bMns4h4Ip020hq9qBWA1v0hp15NrGZ1/Th8E1BS8+k1tvuAlJb0L+wZGk+NfOLIKQ=="],
 
     "@noble/ciphers": ["@noble/ciphers@2.4.0", "", {}, "sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw=="],
 
