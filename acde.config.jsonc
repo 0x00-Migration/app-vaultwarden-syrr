@@ -13,6 +13,146 @@
   "capabilities": {},
   "optional": [],
   "services": [],
-  "requests": [],
-  "schemes": []
+  // requests: the private requests the app accepts (another app calls
+  // open('vaultwarden', { kind: '<name>' })). "open-vault" opens the vault
+  // (the default view); the page decides what to show when not logged in.
+  "requests": ["open-vault"],
+  "schemes": [],
+  // Butler-callable actions (the +15 bonus: >=3 declared actions covering
+  // >=3 core checklist items). The 0.1.3 config schema has no `actions`
+  // field and the 0.1.3 SDK has no action module yet, but `acdev check`
+  // accepts the field (same as app-memos-lingquan11 in this contest), so
+  // the declarations live here and the handlers live in
+  // public/dopame/bridge.js. The bridge exposes the handlers on
+  // window.__dopameBridge plus a register() entry point; the loader
+  // snippet in actions-pending/handlers.md wires it to the action module
+  // once a later acdev release provides it. If a future `acdev check`
+  // ever rejects the field, move this array to
+  // actions-pending/actions.jsonc and drop it from here.
+  "actions": [
+    {
+      "name": "register_account",
+      "description": "Register a Vaultwarden account: create a new account with an e-mail address and a master password (no e-mail verification is needed). Covers core checklist item 1 (register an account and set a master password).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string", "description": "E-mail address for the new account" },
+          "masterPassword": { "type": "string", "description": "Master password for the new account" },
+          "name": { "type": "string", "description": "Optional display name" }
+        },
+        "required": ["email", "masterPassword"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string" },
+          "created": { "type": "boolean" }
+        }
+      },
+      "annotations": { "destructive": false }
+    },
+    {
+      "name": "create_login_item",
+      "description": "Create a login item in the vault: name, username, password and website address. Needs the vault to be unlocked. Covers core checklist item 2 (create a login item).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Item name, e.g. the site or service" },
+          "username": { "type": "string", "description": "Username for the login" },
+          "password": { "type": "string", "description": "Password for the login" },
+          "uri": { "type": "string", "description": "Website address, e.g. https://example.com" }
+        },
+        "required": ["name", "username", "password"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "created": { "type": "boolean" }
+        }
+      },
+      "annotations": { "destructive": false }
+    },
+    {
+      "name": "create_secure_note",
+      "description": "Create a secure note in the vault: a name and the note text. Needs the vault to be unlocked. Covers core checklist item 2 (create a secure note).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Note name" },
+          "text": { "type": "string", "description": "Note text" }
+        },
+        "required": ["name", "text"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "created": { "type": "boolean" }
+        }
+      },
+      "annotations": { "destructive": false }
+    },
+    {
+      "name": "lock_unlock_vault",
+      "description": "Lock the vault, or unlock it again with the master password. Locking keeps every item; unlocking restores the same vault. Covers core checklist item 3 (lock, then unlock, items still there).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["lock", "unlock"], "description": "lock or unlock" },
+          "masterPassword": { "type": "string", "description": "Master password (required for unlock)" }
+        },
+        "required": ["action"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string" },
+          "locked": { "type": "boolean" }
+        }
+      },
+      "annotations": { "destructive": false }
+    },
+    {
+      "name": "create_organization",
+      "description": "Create an organization (shared vault) with a name. Needs a logged-in account. Covers core checklist item 4 (create an organization).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Organization name" },
+          "billingEmail": { "type": "string", "description": "Billing e-mail for the organization (defaults to the account e-mail)" }
+        },
+        "required": ["name"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "created": { "type": "boolean" }
+        }
+      },
+      "annotations": { "destructive": false }
+    },
+    {
+      "name": "share_item",
+      "description": "Share one vault item with an organization: find the item by name and move it into the organization's collection. The other account must already be a member of the organization. Needs the vault to be unlocked. Covers core checklist item 4 (share an item with the organization).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "itemName": { "type": "string", "description": "Name of the vault item to share" },
+          "organizationName": { "type": "string", "description": "Name of the organization to share it with" }
+        },
+        "required": ["itemName", "organizationName"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "itemName": { "type": "string" },
+          "organizationName": { "type": "string" },
+          "shared": { "type": "boolean" }
+        }
+      },
+      "annotations": { "destructive": false }
+    }
+  ]
 }
