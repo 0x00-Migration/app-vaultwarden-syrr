@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Duplicates &amp; gaps — Vaultwarden</title>
+<style>
+  body { font: 15px/1.55 system-ui, -apple-system, sans-serif; color: #1a1a1a; max-width: 760px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #666; margin: 0 0 20px; }
+  nav { margin: 0 0 20px; font-size: 14px; }
+  nav a { color: #175ddc; }
+  .drop { border: 2px dashed #aaa; border-radius: 10px; padding: 28px; text-align: center; color: #555; cursor: pointer; }
+  .drop:hover { border-color: #175ddc; color: #175ddc; }
+  .drop input { display: none; }
+  .status { margin: 14px 0; color: #666; }
+  .status.error { color: #b3261e; }
+  h2 { font-size: 17px; margin: 22px 0 4px; }
+  .count { color: #666; font-size: 14px; }
+  ul { margin: 6px 0 18px; padding-left: 22px; }
+  li { margin: 2px 0; }
+  .ok { color: #1a7f37; }
+  .hint { color: #666; font-size: 14px; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 10px 0 20px; }
+  .kv div { background: #f4f4f4; border-radius: 8px; padding: 10px 12px; }
+  .kv b { display: block; font-size: 22px; }
+  .kv span { color: #555; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>Duplicates &amp; gaps</h1>
+<p class="sub">Checks the upstream reports do not cover: logins sharing the same site, items missing a username or address, empty passwords, items with no folder, and items unchanged for over a year.</p>
+<nav><a href="/">&larr; Back to vault</a> &middot; <a href="/vault-stats">Vault statistics</a></nav>
+<p class="hint">Drop your vault export here. Use Tools &rarr; Export vault &rarr; <b>.json</b> (unencrypted) in the vault, then drop that file below. Everything runs in this page — the file never leaves your computer.</p>
+<div class="drop" id="drop">Drop the exported .json file here, or click to choose it<input type="file" id="file" accept=".json,application/json" /></div>
+<p class="status" id="status"></p>
+<div id="results"></div>
+<script src="/vault-tools/analyze.js"></script>
+<script>
+(function () {
+  var drop = document.getElementById('drop');
+  var fileInput = document.getElementById('file');
+  var status = document.getElementById('status');
+  var results = document.getElementById('results');
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function listSection(title, items, renderItem) {
+    var html = '<h2>' + esc(title) + ' <span class="count">(' + items.length + ')</span></h2>';
+    if (!items.length) return html + '<p class="ok">None found.</p>';
+    html += '<ul>';
+    items.forEach(function (it) { html += '<li>' + renderItem(it) + '</li>'; });
+    return html + '</ul>';
+  }
+
+  function render(r) {
+    var html = '<div class="kv">'
+      + '<div><b>' + r.duplicateUris.length + '</b><span>Sites with several logins</span></div>'
+      + '<div><b>' + r.missingUsername.length + '</b><span>Logins without a username</span></div>'
+      + '<div><b>' + r.missingUri.length + '</b><span>Logins without an address</span></div>'
+      + '<div><b>' + r.emptyPassword.length + '</b><span>Logins with an empty password</span></div>'
+      + '<div><b>' + r.stale.length + '</b><span>Items unchanged &gt; 1 year</span></div>'
+      + '<div><b>' + r.noFolder.length + '</b><span>Items with no folder</span></div>'
+      + '</div>';
+    html += listSection('Same site, several logins', r.duplicateUris, function (g) {
+      return '<b>' + esc(g.host) + '</b> (' + g.count + '): ' + g.items.map(function (i) {
+        return esc(i.name) + (i.username ? ' (' + esc(i.username) + ')' : '');
+      }).join(', ');
+    });
+    html += listSection('Logins without a username', r.missingUsername, function (i) { return esc(i.name); });
+    html += listSection('Logins without an address', r.missingUri, function (i) { return esc(i.name); });
+    html += listSection('Logins with an empty password', r.emptyPassword, function (i) { return esc(i.name); });
+    html += listSection('Items unchanged for over a year', r.stale, function (i) {
+      return esc(i.name) + ' <span class="count">(' + esc(i.type) + ', last changed ' + esc(i.revisionDate) + ')</span>';
+    });
+    html += listSection('Items with no folder', r.noFolder, function (i) {
+      return esc(i.name) + ' <span class="count">(' + esc(i.type) + ')</span>';
+    });
+    results.innerHTML = html;
+  }
+
+  function handleFile(file) {
+    status.className = 'status';
+    status.textContent = 'Reading ' + file.name + ' …';
+    results.innerHTML = '';
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var parsed = VaultTools.parseExport(String(reader.result));
+        var report = VaultTools.checkDuplicatesAndGaps(parsed);
+        status.textContent = report.checked + ' items checked from ' + file.name + '.';
+        render(report);
+      } catch (e) {
+        status.className = 'status error';
+        status.textContent = e.message;
+      }
+    };
+    reader.onerror = function () {
+      status.className = 'status error';
+      status.textContent = 'Could not read the file.';
+    };
+    reader.readAsText(file);
+  }
+
+  drop.addEventListener('click', function () { fileInput.click(); });
+  fileInput.addEventListener('change', function () {
+    if (fileInput.files.length) handleFile(fileInput.files[0]);
+  });
+  drop.addEventListener('dragover', function (e) { e.preventDefault(); });
+  drop.addEventListener('drop', function (e) {
+    e.preventDefault();
+    if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  });
+})();
+</script>
+</body>
+</html>

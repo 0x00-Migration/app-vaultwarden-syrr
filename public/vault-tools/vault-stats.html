@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Vault statistics — Vaultwarden</title>
+<style>
+  body { font: 15px/1.55 system-ui, -apple-system, sans-serif; color: #1a1a1a; max-width: 760px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #666; margin: 0 0 20px; }
+  nav { margin: 0 0 20px; font-size: 14px; }
+  nav a { color: #175ddc; }
+  .drop { border: 2px dashed #aaa; border-radius: 10px; padding: 28px; text-align: center; color: #555; cursor: pointer; }
+  .drop:hover { border-color: #175ddc; color: #175ddc; }
+  .drop input { display: none; }
+  .status { margin: 14px 0; color: #666; }
+  .status.error { color: #b3261e; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 20px; }
+  th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; }
+  th { background: #f4f4f4; }
+  td.num, th.num { text-align: right; }
+  h2 { font-size: 17px; margin: 22px 0 4px; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 10px 0 20px; }
+  .kv div { background: #f4f4f4; border-radius: 8px; padding: 10px 12px; }
+  .kv b { display: block; font-size: 22px; }
+  .kv span { color: #555; font-size: 13px; }
+  .hint { color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Vault statistics</h1>
+<p class="sub">An overview of your vault: how many items, of which kinds, in which folders, and when they were created.</p>
+<nav><a href="/">&larr; Back to vault</a> &middot; <a href="/vault-check">Duplicates &amp; gaps check</a></nav>
+<p class="hint">Drop your vault export here. Use Tools &rarr; Export vault &rarr; <b>.json</b> (unencrypted) in the vault, then drop that file below. Everything runs in this page — the file never leaves your computer.</p>
+<div class="drop" id="drop">Drop the exported .json file here, or click to choose it<input type="file" id="file" accept=".json,application/json" /></div>
+<p class="status" id="status"></p>
+<div id="results"></div>
+<script src="/vault-tools/analyze.js"></script>
+<script>
+(function () {
+  var drop = document.getElementById('drop');
+  var fileInput = document.getElementById('file');
+  var status = document.getElementById('status');
+  var results = document.getElementById('results');
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function renderTable(title, rows, head) {
+    var html = '<h2>' + esc(title) + '</h2><table><thead><tr>';
+    head.forEach(function (h) { html += '<th' + (h.num ? ' class="num"' : '') + '>' + esc(h.label) + '</th>'; });
+    html += '</tr></thead><tbody>';
+    rows.forEach(function (r) {
+      html += '<tr>';
+      r.forEach(function (cell, i) {
+        html += '<td' + (head[i].num ? ' class="num"' : '') + '>' + esc(cell) + '</td>';
+      });
+      html += '</tr>';
+    });
+    return html + '</tbody></table>';
+  }
+
+  function render(stats) {
+    var html = '<div class="kv">'
+      + '<div><b>' + stats.total + '</b><span>Total items</span></div>'
+      + '<div><b>' + stats.folders + '</b><span>Folders</span></div>'
+      + '<div><b>' + stats.personal + '</b><span>Personal items</span></div>'
+      + '<div><b>' + stats.inOrganization + '</b><span>Shared with an organization</span></div>'
+      + '<div><b>' + stats.withTotp + '</b><span>With authenticator (TOTP)</span></div>'
+      + '<div><b>' + stats.favorites + '</b><span>Favorites</span></div>'
+      + '</div>';
+    html += renderTable('By type', Object.keys(stats.byType).map(function (k) {
+      return [k, stats.byType[k]];
+    }), [{ label: 'Type' }, { label: 'Items', num: true }]);
+    var folderRows = Object.keys(stats.byFolder).sort().map(function (k) { return [k, stats.byFolder[k]]; });
+    folderRows.push(['(No folder)', stats.noFolder]);
+    html += renderTable('By folder', folderRows, [{ label: 'Folder' }, { label: 'Items', num: true }]);
+    if (stats.timeline.length) {
+      html += renderTable('Created per month', stats.timeline.map(function (t) {
+        return [t.month, t.count];
+      }), [{ label: 'Month' }, { label: 'Items', num: true }]);
+      html += '<p class="hint">Oldest item: ' + esc(stats.oldest || '-') + ' &middot; newest: ' + esc(stats.newest || '-') + '</p>';
+    } else {
+      html += '<p class="hint">No creation dates in the export, so no timeline.</p>';
+    }
+    results.innerHTML = html;
+  }
+
+  function handleFile(file) {
+    status.className = 'status';
+    status.textContent = 'Reading ' + file.name + ' …';
+    results.innerHTML = '';
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var parsed = VaultTools.parseExport(String(reader.result));
+        var stats = VaultTools.computeStats(parsed);
+        status.textContent = parsed.items.length + ' items read from ' + file.name + '.';
+        render(stats);
+      } catch (e) {
+        status.className = 'status error';
+        status.textContent = e.message;
+      }
+    };
+    reader.onerror = function () {
+      status.className = 'status error';
+      status.textContent = 'Could not read the file.';
+    };
+    reader.readAsText(file);
+  }
+
+  drop.addEventListener('click', function () { fileInput.click(); });
+  fileInput.addEventListener('change', function () {
+    if (fileInput.files.length) handleFile(fileInput.files[0]);
+  });
+  drop.addEventListener('dragover', function (e) { e.preventDefault(); });
+  drop.addEventListener('drop', function (e) {
+    e.preventDefault();
+    if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  });
+})();
+</script>
+</body>
+</html>

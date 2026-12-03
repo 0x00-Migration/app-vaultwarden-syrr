@@ -8,6 +8,9 @@
 //   2. listens on the port Dopame gives it (acdev's preload turns the
 //      listen() into an AF_UNIX socket) and reverse-proxies every request
 //      to Vaultwarden, injecting the crypto.subtle shim into HTML pages.
+//   3. serves the Vault Tools pages (/vault-stats, /vault-check) and the
+//      Butler action bridge (/__bridge.js) directly — they need no
+//      Vaultwarden process, so they also work in skeleton mode.
 //
 // Environment given to the backend by the runtime: ACDE_APP_ID,
 // ACDE_APP_DATA (also the working directory), ACDE_APP_SOCKETS, PORT.
@@ -22,7 +25,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createSocket } from 'node:dgram'
-import { openSync, readSync, closeSync } from 'node:fs'
+import { openSync, readSync, closeSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
@@ -39,6 +42,25 @@ const WEB_VAULT_DIR = join(PACKAGE_WEB_DIR, 'web-vault')
 // The crypto shim served at /__crypto-shim.js (noble + forge + shim.js from
 // public/vendor/, concatenated at startup; UA-only fallback if incomplete).
 const CRYPTO_SHIM_SOURCE = loadCryptoShimSource(PACKAGE_WEB_DIR)
+
+// Vault Tools pages + scripts (new features, see public/vault-tools/ and
+// public/dopame/bridge.js). Loaded at startup from the package web dir;
+// a missing file is logged and its route answers 404 instead of crashing
+// the backend. The tools pages work on an exported .json file and do not
+// need Vaultwarden to be up, so they are served even in skeleton mode.
+function loadPackageFile(relPath: string): string | null {
+  try {
+    return readFileSync(join(PACKAGE_WEB_DIR, relPath), 'utf8')
+  } catch {
+    console.error(`[vaultwarden] package file missing: ${relPath}`)
+    return null
+  }
+}
+const VAULT_TOOLS_JS = loadPackageFile('vault-tools/tools.js')
+const BRIDGE_JS = loadPackageFile('dopame/bridge.js')
+const VAULT_STATS_HTML = loadPackageFile('vault-tools/vault-stats.html')
+const VAULT_CHECK_HTML = loadPackageFile('vault-tools/vault-check.html')
+const ANALYZE_JS = loadPackageFile('vault-tools/analyze.js')
 
 const PORT = Number(process.env.PORT || 3000)
 
@@ -174,12 +196,18 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
   })
 }
 
-function injectShim(html: string): string {
-  const tag = '<script src="/__crypto-shim.js"></script>'
+function injectPageScripts(html: string): string {
+  // The crypto shim first (the vault needs it before its own scripts run),
+  // then the Vault Tools entry point (floating button) and the Butler
+  // action bridge. All three are same-origin scripts served by this
+  // backend; none of them touches the vault's data.
+  const tags = '<script src="/__crypto-shim.js"></script>'
+    + '<script src="/__vault-tools.js"></script>'
+    + '<script src="/__bridge.js"></script>'
   if (html.includes('__crypto-shim.js')) return html
   const match = html.match(/<\/head\s*>/i)
-  if (match?.index !== undefined) return html.slice(0, match.index) + tag + html.slice(match.index)
-  return tag + html
+  if (match?.index !== undefined) return html.slice(0, match.index) + tags + html.slice(match.index)
+  return tags + html
 }
 
 function skeletonPage(): string {
@@ -241,8 +269,8 @@ async function proxyToVaultwarden(req: IncomingMessage, res: ServerResponse): Pr
   })
   const contentType = upstream.headers.get('content-type') || ''
   if (contentType.includes('text/html')) {
-    // Buffer HTML so the crypto shim can be injected before </head>.
-    const html = injectShim(await upstream.text())
+    // Buffer HTML so the page scripts can be injected before </head>.
+    const html = injectPageScripts(await upstream.text())
     delete outHeaders['content-length']
     res.writeHead(upstream.status, outHeaders)
     res.end(html)
@@ -261,6 +289,27 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (url.pathname === '/__crypto-shim.js') {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
     res.end(CRYPTO_SHIM_SOURCE)
+    return
+  }
+  // Vault Tools: the floating-button script and the Butler bridge are
+  // injected into the web vault pages; the two tools pages and their
+  // shared analysis module are served directly (no Vaultwarden needed).
+  const toolRoutes: Record<string, { content: string | null; type: string }> = {
+    '/__vault-tools.js': { content: VAULT_TOOLS_JS, type: 'text/javascript; charset=utf-8' },
+    '/__bridge.js': { content: BRIDGE_JS, type: 'text/javascript; charset=utf-8' },
+    '/vault-stats': { content: VAULT_STATS_HTML, type: 'text/html; charset=utf-8' },
+    '/vault-check': { content: VAULT_CHECK_HTML, type: 'text/html; charset=utf-8' },
+    '/vault-tools/analyze.js': { content: ANALYZE_JS, type: 'text/javascript; charset=utf-8' },
+  }
+  const tool = toolRoutes[url.pathname]
+  if (tool) {
+    if (tool.content === null) {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'vault tool not found in package' }))
+      return
+    }
+    res.writeHead(200, { 'content-type': tool.type, 'cache-control': 'no-store' })
+    res.end(tool.content)
     return
   }
   if (url.pathname === '/api/health') {
