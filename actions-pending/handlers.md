@@ -35,30 +35,52 @@ Navigation never sets location.hash directly (the Dopame webview does
 not route on a programmatic hash change); it clicks a real link (a
 routerLink anchor) or the UI control that triggers the route. Menu items
 (the Add menu's types, the account menu's Lock) are [role="menuitem"],
-not <button>s. The Add dialogs' confirm button is "Save" (the
-create-organization form uses "Submit"); the Add menu's secure-note item
-is called "Note", not "Secure note". Sharing is Edit -> Owner (the
-view dialog has no Share button): the handler waits for the cipher list
-to load before looking for the item row, and Owner/Collection are
-bit-select (ng-select) dropdowns whose options are [role="option"] inside
-the panel appended to <body> — the lookup is scoped to the panel, never
-a page-wide button/menuitem search (which would match e.g. the sidebar
-vault filter). Lock opens the account menu first (the top-nav avatar
-button), then clicks its "Lock now" menuitem; unlock reports
-`alreadyUnlocked: true` when the vault was already unlocked (so a caller
-can tell no lock->unlock round trip happened). Register is a two-step
-flow — step 1 (#/signup) takes Email + Name + "Continue", step 2
-(#/finish-signup) takes the master password + confirmation, and register
-unchecks "Check known data breaches" before submitting (its external
-check fails in the sandbox and blocks registration) — and after
-registration it dismisses the #/setup-extension page ("Add it later" ->
-"Skip to web app") and the first-visit "You're in! Welcome to Bitwarden"
-tour (Skip), returning only once #/vault is showing. Every step waits for its element with a timeout
-and returns a structured error naming the failed step
+not <button>s. Some controls are <a> links, not buttons — the
+setup-extension dialog's "Skip to web app" is one — so links are clicked
+with clickLink, not clickButton. The Add dialogs' confirm button is
+"Save" (the create-organization form uses "Submit"); the Add menu's
+secure-note item is called "Note", not "Secure note". Sharing is Edit ->
+Owner (the view dialog has no Share button): the handler waits for the
+cipher list to load before looking for the item, clicks the item-name
+button inside the row (the <tr> itself is not clickable — clicking it
+only selects the row), and Owner/Collection are bit-select (ng-select)
+dropdowns whose options are [role="option"] inside the panel appended
+to <body> — the lookup is scoped to the panel, never a page-wide
+button/menuitem search (which would match e.g. the sidebar vault
+filter) — and the panel only opens on mousedown, so the dropdown is
+opened by dispatching mousedown (+ mouseup/click) on the ng-select
+container, not by a plain click. Lock opens the account menu first (the
+top-nav avatar button), then clicks its "Lock now" menuitem; locking
+triggers a backend restart and a full page reload to #/login (not
+#/lock), so unlock re-logs in from the login page (email — usually
+pre-filled by the web vault, or the optional `email` arg — + master
+password) when that is where the page lands, and also handles the #/lock
+page directly; unlock reports `alreadyUnlocked: true` when the vault was
+already unlocked (so a caller can tell no lock->unlock round trip
+happened). Register is a two-step flow — step 1 (#/signup) takes Email +
+Name + "Continue", step 2 (#/finish-signup) takes the master password +
+confirmation, and register unchecks "Check known data breaches" before
+submitting (its external check fails in the sandbox and blocks
+registration) — and after registration it dismisses the #/setup-extension
+page ("Add it later" -> "Skip to web app") and the first-visit "You're
+in! Welcome to Bitwarden" tour (Skip), returning only once #/vault is
+showing. Every step waits for its element with a timeout and returns a
+structured error naming the failed step
 (`{ ok: false, error: { code, message } }`); a successful call returns
 `{ ok: true, output: {...} }`. Argument validation (`validateArgs`) runs
 first, both in the handlers and in the Node test
 (`node scripts/test-vault-tools.mjs`).
+
+Open item (not a handler bug, no change made): the round-3 box re-test
+found two same-named organizations in the DB after a single
+create_organization call (suspected double-submit). The handler clicks
+Submit exactly once, the Bitwarden form submit is a single async call,
+and the bridge loader runs once per document load, so no handler-level
+mechanism could be confirmed from the repo/bundle — it may be a test
+harness artifact (the action invoked twice) or a form-level double POST
+the compiled bundle does not reveal. It does not block the action (it
+reports PASS and creates the organization); left unresolved pending a
+box-side reproduction with request logging.
 
 Fallback if a future `acdev check` ever rejects the `actions` field in
 the config: copy the array from `acde.config.jsonc` into

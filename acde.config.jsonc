@@ -98,7 +98,8 @@
         "type": "object",
         "properties": {
           "action": { "type": "string", "enum": ["lock", "unlock"], "description": "lock or unlock" },
-          "masterPassword": { "type": "string", "description": "Master password (required for unlock)" }
+          "masterPassword": { "type": "string", "description": "Master password (required for unlock)" },
+          "email": { "type": "string", "description": "E-mail address of the account (needed to log back in after the backend restart that follows locking; the login page usually already shows it, so it is optional)" }
         },
         "required": ["action"]
       },

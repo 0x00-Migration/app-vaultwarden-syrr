@@ -19,16 +19,26 @@
 // that triggers the route. Menu items (the Add menu's types, the account
 // menu's Lock) are [role="menuitem"], not <button>s. The account menu
 // itself only exists once its trigger (the top-nav avatar button) is
-// clicked. Owner/Collection are bit-select (ng-select) dropdowns: their
-// options are [role="option"] (.ng-option) inside the panel appended to
-// <body>, not menuitems or <button>s, so option lookup is scoped to the
-// panel. Registration is two-step and lands on #/setup-extension, which
-// the handler dismisses ("Add it later" -> "Skip to web app"); the first
+// clicked. Some controls are <a> links, not buttons — the setup-extension
+// dialog's "Skip to web app" is one — so links are clicked with
+// clickLink, not clickButton. The vault-list row (<tr>) itself is not
+// clickable (clicking it only selects the row); the item-name button
+// inside the row opens the view dialog. Owner/Collection are bit-select
+// (ng-select) dropdowns: their options are [role="option"] (.ng-option)
+// inside the panel appended to <body>, not menuitems or <button>s, so
+// option lookup is scoped to the panel — and the panel only opens on
+// mousedown, not on a plain click, so the dropdown is opened by
+// dispatching mousedown (+ mouseup/click) on the ng-select container.
+// Registration is two-step and lands on #/setup-extension, which the
+// handler dismisses ("Add it later" -> "Skip to web app"); the first
 // vault visit shows a "You're in! Welcome to Bitwarden" tour, which the
-// handler skips — register only returns once #/vault is showing. Every
-// step waits for its element with a timeout and returns a structured
-// error naming the failed step, so a Butler call never hangs and a
-// failure is diagnosable.
+// handler skips — register only returns once #/vault is showing.
+// Locking triggers a backend restart and a full page reload to #/login
+// (not #/lock), so unlock re-logs in from the login page (email, usually
+// pre-filled, + master password) when that is where the page lands; it
+// still proves the locked items are still there. Every step waits for
+// its element with a timeout and returns a structured error naming the
+// failed step, so a Butler call never hangs and a failure is diagnosable.
 //
 // The file is also require()-able in Node (UMD): the Node test exercises
 // validateArgs() without a DOM; init() and the handlers are browser-only.
@@ -45,7 +55,7 @@
     register_account: { required: ['email', 'masterPassword'], strings: ['email', 'masterPassword', 'name'] },
     create_login_item: { required: ['name', 'username', 'password'], strings: ['name', 'username', 'password', 'uri'] },
     create_secure_note: { required: ['name', 'text'], strings: ['name', 'text'] },
-    lock_unlock_vault: { required: ['action'], strings: ['action', 'masterPassword'], enums: { action: ['lock', 'unlock'] } },
+    lock_unlock_vault: { required: ['action'], strings: ['action', 'masterPassword', 'email'], enums: { action: ['lock', 'unlock'] } },
     create_organization: { required: ['name'], strings: ['name', 'billingEmail'] },
     share_item: { required: ['itemName', 'organizationName'], strings: ['itemName', 'organizationName'] },
   };
@@ -123,6 +133,22 @@
       if (!isVisible(b)) continue;
       var t = (b.textContent || '').trim().toLowerCase();
       if (t.indexOf(needle) !== -1) return b;
+    }
+    return null;
+  }
+
+  // First visible <a> whose text contains `text` (case-insensitive).
+  // Some controls are links, not <button>s — e.g. the setup-extension
+  // confirm dialog's "Skip to web app" is an <a>, so findButton never
+  // finds it (round-3 re-test: 28.8s timeout on the button).
+  function findLink(text) {
+    var needle = text.toLowerCase();
+    var links = document.querySelectorAll('a');
+    for (var i = 0; i < links.length; i++) {
+      var a = links[i];
+      if (!isVisible(a)) continue;
+      var t = (a.textContent || '').trim().toLowerCase();
+      if (t.indexOf(needle) !== -1) return a;
     }
     return null;
   }
@@ -270,6 +296,12 @@
     return btn;
   }
 
+  async function clickLink(text, timeoutMs) {
+    var link = await waitFor(function () { return findLink(text); }, timeoutMs || 15000, 'link "' + text + '"');
+    link.click();
+    return link;
+  }
+
   async function fillField(label, value, timeoutMs) {
     var input = await waitFor(function () { return findInputByLabel(label); }, timeoutMs || 15000, 'field "' + label + '"');
     setInputValue(input, value);
@@ -347,6 +379,30 @@
     return null;
   }
 
+  // Dispatch a mouse event on a target (MouseEvent when available).
+  function dispatchMouse(target, type) {
+    var ev;
+    if (typeof MouseEvent !== 'undefined') {
+      ev = new MouseEvent(type, { bubbles: true, cancelable: true });
+    } else {
+      ev = new Event(type, { bubbles: true, cancelable: true });
+    }
+    target.dispatchEvent(ev);
+  }
+
+  // Open an ng-select dropdown panel. A plain HTMLElement.click() only
+  // fires `click`, but ng-select opens on mousedown — clicking the
+  // combobox input leaves the panel closed (round-3 re-test: focus() +
+  // click() left the panel closed). Dispatch mousedown (+ mouseup/click)
+  // on the ng-select container so the panel opens.
+  function openDropdown(field) {
+    var container = field.closest ? field.closest('.ng-select') : null;
+    var target = container || field;
+    dispatchMouse(target, 'mousedown');
+    dispatchMouse(target, 'mouseup');
+    dispatchMouse(target, 'click');
+  }
+
   // Select an option in a field (a <select>, or a custom dropdown button
   // that opens a menu). Picks the option whose text contains optionText.
   async function selectFieldOption(fieldLabel, optionText, timeoutMs) {
@@ -363,12 +419,13 @@
       }
       throw new Error('option "' + optionText + '" not found in "' + fieldLabel + '"');
     }
-    // Custom dropdown (bit-select / ng-select): click the trigger, then
-    // the option inside the dropdown panel. The panel's options are
-    // [role="option"] divs; a page-wide button/menuitem search would
-    // match unrelated controls with the same text (e.g. the sidebar
-    // vault filter), so the lookup is scoped to the panel.
-    field.click();
+    // Custom dropdown (bit-select / ng-select): open the panel with a
+    // mousedown (a plain click does not open it), then the option
+    // inside the dropdown panel. The panel's options are [role="option"]
+    // divs; a page-wide button/menuitem search would match unrelated
+    // controls with the same text (e.g. the sidebar vault filter), so
+    // the lookup is scoped to the panel.
+    openDropdown(field);
     var item = await waitFor(function () { return findDropdownOption(optionText); }, timeoutMs || 15000, 'option "' + optionText + '" for "' + fieldLabel + '"');
     item.click();
   }
@@ -388,10 +445,11 @@
       }
       throw new Error('no options in "' + fieldLabel + '"');
     }
-    // Custom dropdown (bit-select / ng-select): click the trigger, then
-    // the first option inside the dropdown panel (see findDropdownOption
-    // — the options are [role="option"], not menuitems).
-    field.click();
+    // Custom dropdown (bit-select / ng-select): open the panel with a
+    // mousedown (a plain click does not open it), then the first option
+    // inside the dropdown panel (see findDropdownOption — the options
+    // are [role="option"], not menuitems).
+    openDropdown(field);
     var item = await waitFor(function () { return findFirstDropdownOption(); }, timeoutMs || 15000, 'first option for "' + fieldLabel + '"');
     item.click();
   }
@@ -476,7 +534,10 @@
       }
       if (window.location.hash.indexOf('#/setup-extension') === 0) {
         await clickButton('Add it later');
-        await clickButton('Skip to web app');
+        // "Skip to web app" is an <a> link, not a <button> — findButton
+        // never finds it (round-3 re-test timed out 28.8s on the
+        // button). Click the link instead.
+        await clickLink('Skip to web app');
         await waitFor(function () {
           return window.location.hash.indexOf('#/vault') === 0 ? true : null;
         }, 30000, 'vault page after setup-extension');
@@ -592,14 +653,74 @@
       if (window.location.hash.indexOf('#/vault') === 0) {
         return okOut({ action: 'unlock', locked: false, alreadyUnlocked: true });
       }
-      // The vault is locked, so the lock page (with the Master password
-      // field) is already showing; no navigation is needed.
-      await fillField('Master password', args.masterPassword);
-      await clickButton('Log in');
-      await waitFor(function () {
-        return window.location.hash.indexOf('#/vault') === 0 ? true : null;
-      }, 30000, 'vault page after unlock');
-      return okOut({ action: 'unlock', locked: false });
+      // Locking triggers a backend restart and a full page reload to
+      // #/login (the email login page), not #/lock — so after a lock
+      // the page is usually on #/login, where there is no Master
+      // password field to fill. The unlock therefore has to handle
+      // both states: the #/lock page (master password + Log in) and
+      // the post-restart #/login page (email + master password + Log
+      // in). Re-logging in still proves the locked items are still
+      // there — the substance of checklist item 3. The restart can
+      // also land mid-unlock (~100-200ms after the lock), so after
+      // each attempt re-check the hash and retry the matching state
+      // until the vault shows or the deadline passes.
+      var unlockDeadline = Date.now() + 90000;
+      // Give a pending restart a moment to land before reading the
+      // state (the unlock call usually follows the lock call closely).
+      await sleep(2000);
+      while (Date.now() < unlockDeadline) {
+        var h = window.location.hash;
+        if (h.indexOf('#/vault') === 0) {
+          // Reached the vault by unlocking (the already-unlocked case
+          // was ruled out above), so this is a real round trip.
+          return okOut({ action: 'unlock', locked: false });
+        }
+        if (h.indexOf('#/lock') === 0) {
+          // Normal lock page: master password + Log in.
+          try {
+            await fillField('Master password', args.masterPassword);
+            await clickButton('Log in');
+          } catch (e) {
+            // The restart may have reloaded the page mid-fill; loop
+            // and handle the new state.
+          }
+          await sleep(2000);
+          continue;
+        }
+        if (h.indexOf('#/login') === 0) {
+          // Post-restart login page: email + master password + Log in.
+          // The email field is usually pre-filled by the web vault
+          // (it remembers the last login); only fill it from args
+          // when it is empty.
+          try {
+            var emailField = findInputByLabel('Email');
+            if (emailField && !emailField.value && args.email) {
+              setInputValue(emailField, args.email);
+            }
+            if (emailField && !emailField.value) {
+              throw new Error('email required to log in after restart (email field empty and no email arg)');
+            }
+            await fillField('Master password', args.masterPassword);
+            await clickButton('Log in');
+          } catch (e) {
+            if (e.message.indexOf('email required') === 0) throw e;
+            // The page may have reloaded mid-fill; loop and re-check.
+          }
+          await sleep(2000);
+          continue;
+        }
+        // Some other page (e.g. still loading after the restart):
+        // wait for the hash to settle on one of the known states.
+        try {
+          await waitFor(function () {
+            var hh = window.location.hash;
+            return (hh.indexOf('#/vault') === 0 || hh.indexOf('#/lock') === 0 || hh.indexOf('#/login') === 0) ? true : null;
+          }, 15000, 'login, lock, or vault page after restart');
+        } catch (e) {
+          // Keep looping until the deadline.
+        }
+      }
+      throw new Error('unlock did not reach the vault page');
     } catch (e) {
       return err('ui_failed', 'lock_unlock_vault: ' + e.message);
     }
@@ -630,15 +751,30 @@
     }
   }
 
-  // Find the vault-list row for an item by name. The cipher list loads
-  // asynchronously after navigation — only the static chrome (e.g. the
-  // "Add" button) is present immediately — so callers must wait for the
-  // row instead of searching once and reporting "item not found".
+  // Find the clickable item-name control for an item in the vault list.
+  // The cipher list loads asynchronously after navigation — only the
+  // static chrome (e.g. the "Add" button) is present immediately — so
+  // callers must wait for the row instead of searching once and
+  // reporting "item not found". The row (<tr>) itself is NOT clickable:
+  // clicking it only selects the row ("Selection cleared") and does not
+  // open the view dialog. The item-name <button>/<a> inside the row
+  // opens #/vault?itemId=...&action=view (and shows Edit), so this
+  // returns the name button/link inside the row, not the row itself.
   function findVaultItemRow(itemName) {
-    var rows = document.querySelectorAll('a, button, [role="row"], tr');
+    var rows = document.querySelectorAll('tr, [role="row"], a, button');
     for (var i = 0; i < rows.length; i++) {
-      var text = (rows[i].textContent || '').trim();
-      if (text.indexOf(itemName) !== -1) return rows[i];
+      var row = rows[i];
+      var text = (row.textContent || '').trim();
+      if (text.indexOf(itemName) === -1) continue;
+      if (row.tagName === 'TR' || row.getAttribute('role') === 'row') {
+        var cands = row.querySelectorAll('button, a');
+        for (var j = 0; j < cands.length; j++) {
+          var t = (cands[j].textContent || '').trim();
+          if (t.indexOf(itemName) !== -1) return cands[j];
+        }
+        return row;
+      }
+      return row;
     }
     return null;
   }
