@@ -14,6 +14,36 @@ migration challenge.
 > the `isDev` build-time patch (`scripts/patch-web-vault.mjs`) is applied
 > to the bundled web vault. Box re-test in `acdev dev` is still pending.
 
+## Install
+
+This project is packaged with **acdev 0.1.3**. Do not use a newer acdev:
+the 2.x CLI has no `install` command, `acdev build` rejects the backend
+(it uses `node:http`), and the 2.x runtime refuses Node backends at
+install time. Install acdev with the pinned installer in this repo:
+
+```sh
+sh scripts/acdev-install-0.1.3.sh --version 0.1.3 --no-modify-path
+```
+
+Prerequisites:
+
+- **Bun** (build time only) — `bun install` fetches the dependencies
+  (this repo pins `bun@1.4.5`; install it with the official script at
+  https://bun.sh). Bun is not needed at runtime.
+- **Node.js** (runtime) — the backend runs as a Node process
+  (`node --import .../backend/acde-listen.js .../backend/server.js`),
+  so Node must be present when the app runs (tested with Node 24).
+  The bundled Vaultwarden binary itself needs no runtime.
+
+Then:
+
+```sh
+bun install --frozen-lockfile
+acdev check
+acdev build        # produces .acde/
+acdev install      # installs into the local Dopame desktop
+```
+
 ## Original project
 
 - **Vaultwarden** — `dani-garcia/vaultwarden`, pinned at release tag
