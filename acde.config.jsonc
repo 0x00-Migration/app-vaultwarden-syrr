@@ -19,16 +19,14 @@
   "requests": ["open-vault"],
   "schemes": [],
   // Butler-callable actions (the +15 bonus: >=3 declared actions covering
-  // >=3 core checklist items). The 0.1.3 config schema has no `actions`
-  // field and the 0.1.3 SDK has no action module yet, but `acdev check`
-  // accepts the field (same as app-memos-lingquan11 in this contest), so
-  // the declarations live here and the handlers live in
-  // public/dopame/bridge.js. The bridge exposes the handlers on
-  // window.__dopameBridge plus a register() entry point; the loader
-  // snippet in actions-pending/handlers.md wires it to the action module
-  // once a later acdev release provides it. If a future `acdev check`
-  // ever rejects the field, move this array to
-  // actions-pending/actions.jsonc and drop it from here.
+  // >=3 core checklist items). The declarations live here and the
+  // handlers live in public/dopame/bridge.js. The bridge exposes the
+  // handlers on window.__dopameBridge plus a register() entry point;
+  // src/server.ts injects a loader right after the bridge tag that
+  // imports the 1.2.3 action module (acde:actions) and registers them,
+  // so Butler can call all 6. If a future `acdev check` ever rejects
+  // the field, move this array to actions-pending/actions.jsonc and
+  // drop it from here.
   "actions": [
     {
       "name": "register_account",

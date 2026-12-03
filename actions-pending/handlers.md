@@ -1,21 +1,20 @@
-# Butler actions: enabling the handlers (pending next acdev)
+# Butler actions: handlers (wired on acdev 1.2.3)
 
 The 6 actions are declared in `acde.config.jsonc` (`actions`) and their
-handlers are implemented in `public/dopame/bridge.js`. The 0.1.3 SDK has
-no action module yet, so the bridge cannot register itself: `acdev check`
-scans `public/dopame/bridge.js` and rejects any import of a module the
-platform does not provide. The bridge therefore exposes its handlers on
-`window.__dopameBridge` plus a `register()` entry point, and never names
-the action module.
+handlers are implemented in `public/dopame/bridge.js`. The 1.2.3 SDK
+provides the action module (`acde:actions`), so the bridge is registered
+at page load: `src/server.ts` injects a loader snippet right after the
+bridge tag in `injectPageScripts()`, which imports the module and calls
+`bridge.register(mod)`. (On 0.1.3 the module did not exist, so the
+handlers were parked on `window.__dopameBridge` and `acdev check`
+rejected any import of a module the platform did not provide; the bridge
+therefore never names the action module itself.)
 
-Once a later acdev release provides the action module, wire it up with
-this loader snippet (in the page, after the bridge is loaded — e.g. add it
-to the script injection in `src/server.ts` next to the bridge tag, or load
-it as a second injected script):
+The loader snippet (as injected by `src/server.ts`):
 
 ```js
 // Loader snippet: registers the parked bridge handlers with the Butler
-// action system. Only add this once acdev ships the action module.
+// action system. Live on acdev 1.2.3, which ships the action module.
 (async function () {
   try {
     var mod = await import('acde:actions');

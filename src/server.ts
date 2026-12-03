@@ -250,16 +250,23 @@ function injectPageScripts(html: string): string {
   // The crypto shim first (the vault needs it before its own scripts run),
   // then the inlined chunk 368 (must execute before the vault's deferred
   // main bundle, so webpack finds it already registered), then the Vault
-  // Tools entry point (floating button) and the Butler action bridge. All
-  // are same-origin; none of them touches the vault's data. The chunk
-  // inline is only added to the web-vault page itself (identified by
-  // <app-root), not to other HTML the backend may proxy.
+  // Tools entry point (floating button), the Butler action bridge, and the
+  // action loader (registers the bridge handlers with the 1.2.3 action
+  // module). All are same-origin; none of them touches the vault's data.
+  // The chunk inline is only added to the web-vault page itself
+  // (identified by <app-root), not to other HTML the backend may proxy.
   const tags = '<script src="/__crypto-shim.js"></script>'
     + (CHUNK_368 && html.includes('<app-root')
       ? `<script>${CHUNK_368.source.replace(/<\/script/gi, '<\\/script')}</script>`
       : '')
     + '<script src="/__vault-tools.js"></script>'
     + '<script src="/__bridge.js"></script>'
+    // Butler action loader: imports the 1.2.3 action module and registers
+    // the parked bridge handlers, so Butler can call all 6 actions. Inline
+    // (like chunk 368) so it runs right after the bridge loads; the proxy
+    // already adds 'unsafe-inline' to script-src for injected pages. If
+    // the module is unavailable the loader logs and the vault works normally.
+    + `<script>(async function () { try { var mod = await import('acde:actions'); var bridge = window.__dopameBridge; if (!bridge) throw new Error('bridge not loaded'); bridge.register(mod); } catch (e) { console.log('[vaultwarden] bridge loader: action module unavailable (' + e.message + ')'); } })();</script>`
   if (html.includes('__crypto-shim.js')) return html
   const match = html.match(/<\/head\s*>/i)
   if (match?.index !== undefined) return html.slice(0, match.index) + tags + html.slice(match.index)

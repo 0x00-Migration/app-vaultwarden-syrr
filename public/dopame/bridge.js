@@ -1,15 +1,13 @@
 // Butler-call handlers for Vaultwarden (public/dopame/bridge.js).
 //
 // Declarations live in acde.config.jsonc (`actions`); this file holds the
-// handlers. The Butler action system does not exist in acdev 0.1.3 /
-// SDK 0.1.3 yet, so this file cannot register itself: it exposes the
-// handlers on window.__dopameBridge and a register() function that a later
-// acdev release's loader snippet calls with the action module (see
-// actions-pending/handlers.md for that snippet). This file is served as a
-// plain script (injected into the web vault pages by src/server.ts); it is
-// NOT bundled. It deliberately never names the action module, because
-// `acdev check` scans this file and rejects imports of modules the
-// platform does not provide yet.
+// handlers. This file cannot register itself: it exposes the handlers on
+// window.__dopameBridge and a register() function that the loader snippet
+// injected by src/server.ts (right after this script's tag) calls with
+// the 1.2.3 action module (acde:actions). This file is served as a plain
+// script (injected into the web vault pages by src/server.ts); it is NOT
+// bundled, and it deliberately never imports the action module itself —
+// the loader does that, so `acdev check` never sees an import here.
 //
 // How the handlers work: the web vault's own encryption keys live only in
 // the unlocked page, so a handler cannot build ciphers through the raw
@@ -339,10 +337,10 @@
   };
 
   // Register the handlers with the Butler action system. The action
-  // module is passed in by the loader snippet (see
-  // actions-pending/handlers.md) once a later acdev release provides it;
-  // this file never imports it itself, so `acdev check` on 0.1.3 accepts
-  // the file. Until then the handlers stay parked on window.__dopameBridge.
+  // module is passed in by the loader snippet injected by src/server.ts
+  // (right after this script's tag); this file never imports it itself,
+  // so `acdev check` accepts the file. The handlers are registered with
+  // the 1.2.3 action module at page load.
   function register(actionsModule) {
     var actions = actionsModule && (actionsModule.actions || actionsModule.default);
     if (!actions || typeof actions.handle !== 'function') {

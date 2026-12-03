@@ -16,13 +16,14 @@ migration challenge.
 
 ## Install
 
-This project is packaged with **acdev 0.1.3**. Do not use a newer acdev:
-the 2.x CLI has no `install` command, `acdev build` rejects the backend
-(it uses `node:http`), and the 2.x runtime refuses Node backends at
-install time. Install acdev with the pinned installer in this repo:
+This project is packaged with **acdev 1.2.3**, the version the Star
+Hunter organizers specified. Do not use a newer acdev: the 2.x CLI
+has no `install` command, `acdev build` rejects the backend (it uses
+`node:http`), and the 2.x runtime refuses Node backends at install
+time. Install acdev 1.2.3 with the official installer:
 
 ```sh
-sh scripts/acdev-install-0.1.3.sh --version 0.1.3 --no-modify-path
+curl -fsSL https://dl.0x00.community/agentcomputer/acdev/install.sh | sh -s -- --version 1.2.3 --no-modify-path
 ```
 
 Prerequisites:
